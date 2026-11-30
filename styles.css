@@ -170,3 +170,17 @@
   body.print-enro .enro-print-bottom p{font-size:9px;margin:4px 0}
   body.print-enro .enro-disclaimer{padding:7px}
 }
+
+/* v1.2.10 — durable confirmation for a newly saved weighing event. */
+.entry-save-receipt{max-width:860px;border-left:4px solid #249982;padding:23px 25px}
+.entry-save-heading{display:flex;align-items:flex-start;gap:13px}
+.entry-save-heading h3{font-size:21px;margin:1px 0 5px}
+.entry-save-heading p{margin:0;line-height:1.5;overflow-wrap:anywhere}
+.entry-save-check{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-size:23px;font-weight:800;background:#e5f7ee;color:#137257;flex:0 0 40px}
+.entry-save-sync-status{display:inline-block;padding:9px 13px;border-radius:9px;font-size:14px;line-height:1.4;font-weight:800;margin:19px 0 5px;max-width:100%}
+.entry-save-sync-status.pending{background:#fff2df;color:#814c0b}
+.entry-save-sync-status.synced{background:#def4eb;color:#0f6e4f}
+.entry-save-receipt .small{line-height:1.55}
+.entry-save-actions{margin-top:19px;display:flex;flex-wrap:wrap;gap:11px}
+.entry-save-actions .btn{min-height:43px}
+@media(max-width:570px){.entry-save-receipt{padding:18px}.entry-save-heading h3{font-size:18px}.entry-save-actions{flex-direction:column}.entry-save-actions .btn{width:100%}.entry-save-sync-status{font-size:13px}}
