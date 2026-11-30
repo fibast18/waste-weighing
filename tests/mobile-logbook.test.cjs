@@ -102,5 +102,7 @@ test('existing audit and weighing system unaffected',()=>{
  assert.ok(app.includes("const ROLES = ['admin','viewer','encoder']"));
  assert.ok(app.includes('function renderAudit(){'));
  assert.ok(app.includes('function renderEnro(){'));
- assert.equal(JSON.parse(fs.readFileSync('version.json','utf8')).version,'1.2.12');
+ const version=JSON.parse(fs.readFileSync('version.json','utf8')).version;
+ assert.match(version,/^\d+\.\d+\.\d+$/);
+ assert.ok(app.includes("const VERSION = '"+version+"'"));
 });
