@@ -76,3 +76,15 @@
   .kpi-pair .kpi span{font-size:10px;line-height:1.3}
   .kpi-pair .kpi-icon{margin-bottom:8px}
 }
+
+/* v1.2.7: visible weighing-date basis and full-range chart. */
+.date-filter-label{font-size:12px;font-weight:700;color:#4b697a;white-space:nowrap}
+.chart-wrap{overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;align-items:center}
+.chart-wrap svg{max-width:none;flex:0 0 auto}
+.chart-coverage{font-size:11px;line-height:1.55;color:#6c8090;margin:9px 0 10px;overflow-wrap:anywhere}
+.kpi-daily [data-average-days]{font-size:11px;color:#65798a;line-height:1.5;overflow-wrap:anywhere}
+@media(max-width:700px){
+  .date-filter-label{width:100%;flex-basis:100%}
+  .chart-coverage{font-size:11px}
+  .kpi-daily [data-average-days]{font-size:10px}
+}

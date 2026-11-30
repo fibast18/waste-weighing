@@ -1,6 +1,6 @@
 'use strict';
-/* Landfill Waste Weighing v1.2.6 — role-based Firebase Auth, offline-first audited weighings. */
-const VERSION = '1.2.6';
+/* Landfill Waste Weighing v1.2.7 — role-based Firebase Auth, offline-first audited weighings. */
+const VERSION = '1.2.7';
 const DB_NAME = 'landfill-waste-weighing-v1';
 const STORES = ['entries', 'trucks', 'drivers', 'outbox', 'requests'];
 const state = {entries:[],trucks:[],drivers:[],outbox:[],requests:[],editId:null,tab:'overview',logPage:0,auditPage:0,duplicateReview:null};
@@ -28,16 +28,40 @@ function weekStart(d){const dow=new Date(d+'T00:00:00Z').getUTCDay();return shif
 function thisMonthEnd(){const first=phNow().date.slice(0,7)+'-01';return shift(shift(first,35).slice(0,7)+'-01',-1);}
 function bounds(p){const today=phNow().date;if(p==='today')return [today,today];if(p==='week')return [weekStart(today),shift(weekStart(today),6)];if(p==='month')return [today.slice(0,7)+'-01',thisMonthEnd()];if(p==='custom')return [ $('dashFrom').value,$('dashTo').value];return ['', ''];}
 function inRange(e,from,to){return (!from||e.date>=from)&&(!to||e.date<=to);}
-function overviewDayCount(period,from,to,entries){
+/* DASHBOARD_RANGE_HELPERS_START: extracted by CI regression tests. */
+function selectedWeighingRange(period,from,to,entries,today=phNow().date){
   if(period==='all'){
     const dates=entries.map(e=>e.date).filter(validDate).sort();
-    if(!dates.length)return 0;
+    if(!dates.length)return {from:'',to:'',today,elapsedTo:'',fullDays:0,elapsedDays:0};
     from=dates[0];
     to=dates[dates.length-1];
   }
-  if(!validDate(from)||!validDate(to)||from>to)return 0;
-  return Math.floor((Date.parse(to+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000)+1;
+  if(!validDate(from)||!validDate(to)||from>to){
+    return {from,to,today,elapsedTo:'',fullDays:0,elapsedDays:0};
+  }
+  const fullDays=Math.round((Date.parse(to+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000)+1;
+  const elapsedTo=to>today?today:to;
+  const elapsedDays=elapsedTo>=from?Math.round((Date.parse(elapsedTo+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000)+1:0;
+  return {from,to,today,elapsedTo,fullDays,elapsedDays};
 }
+function chartBuckets(range){
+  if(!range.fullDays)return {mode:'day',buckets:[]};
+  const mode=range.fullDays>366?'month':range.fullDays>93?'week':'day';
+  const buckets=[];
+  for(let from=range.from;from<=range.to;){
+    let to=from;
+    if(mode==='week')to=shift(weekStart(from),6);
+    if(mode==='month'){
+      const monthFirst=from.slice(0,7)+'-01';
+      to=shift(shift(monthFirst,35).slice(0,7)+'-01',-1);
+    }
+    if(to>range.to)to=range.to;
+    buckets.push({from,to,bio:0,nonbio:0,upcoming:from>range.today});
+    from=shift(to,1);
+  }
+  return {mode,buckets};
+}
+/* DASHBOARD_RANGE_HELPERS_END */
 function toast(message,isError=false){const el=$('toast');el.textContent=message;el.classList.toggle('error',!!isError);el.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('show'),4300);}
 function safeError(err){return (err&&err.message)||String(err);}
 let database;
@@ -62,14 +86,84 @@ function refreshSelectors(){const values={truck:$('entryTruck').value,driver:$('
 function showTab(tab){if(!cloud.role)return; if(!['overview','entry','logbook','audit','reports','analytics','fleet','settings','users','requests'].includes(tab))return;if(['fleet','users','requests'].includes(tab)&&!isAdmin())return toast('Admin access required.',true);if(tab==='entry'&&!canWrite())return toast('Read-only access for Viewer.',true);state.tab=tab;document.querySelectorAll('.tab-page').forEach(el=>el.classList.toggle('active',el.id==='page-'+tab));document.querySelectorAll('[data-tab]').forEach(el=>el.classList.toggle('active',el.dataset.tab===tab));const titles={overview:'Dashboard Overview',entry:'New Weighing Entry',logbook:'Delivery Logbook',audit:'Audit Trail',reports:'Reports & Exports',analytics:'AI Analytics',fleet:'Fleet & Drivers',settings:'Settings & Sync',users:'User & Role Management',requests:'Void Requests'};$('pageTitle').textContent=titles[tab];window.scrollTo({top:0,behavior:'instant'});if(tab==='audit')renderAudit();if(tab==='reports')renderReport();if(tab==='analytics')renderAnalytics();if(tab==='users')renderUsers();if(tab==='requests')renderRequests();}
 function renderAll(){refreshSelectors();renderOverview();renderLogbook();renderAudit();renderReport();renderAnalytics();renderFleet();renderStorage();renderUsers();renderRequests();renderPermissions();updateStatuses();}
 function renderOverview(){let period=$('period').value,[from,to]=bounds(period);$('dashboardCustom').hidden=period!=='custom';let list=currentEntries().filter(e=>inRange(e,from,to));let sums=split(list);$('kTotal').textContent=kg(sums.bio+sums.nonbio);$('kBio').textContent=kg(sums.bio);$('kNonbio').textContent=kg(sums.nonbio);$('kLoads').textContent=fmt(list.length);$('kPeriod').textContent=from?`${from} to ${to}`:'All recorded loads';$('kBioShare').textContent=(total(list)?Math.round(sums.bio/total(list)*100):0)+'% of waste';$('kNonShare').textContent=(total(list)?Math.round(sums.nonbio/total(list)*100):0)+'% of waste';$('kAvg').textContent=kg(list.length?total(list)/list.length:0)+' average/load';
-const dayCount=overviewDayCount(period,from,to,list);
-$('kDailyTotal').textContent=dayCount?fmt(total(list)/dayCount)+' kg/day':'—';
-$('kDailyBio').textContent=dayCount?fmt(sums.bio/dayCount)+' kg/day':'—';
-$('kDailyNonbio').textContent=dayCount?fmt(sums.nonbio/dayCount)+' kg/day':'—';
-$('kDailyLoads').textContent=dayCount?fmt(list.length/dayCount)+' loads/day':'—';
-document.querySelectorAll('[data-average-days]').forEach(el=>{el.textContent=dayCount?'Across '+fmt(dayCount)+' calendar day'+(dayCount===1?'':'s'):'Select a valid date range';});
-const groups=new Map();for(const e of list){const g=groups.get(e.truckCode)||{code:e.truckCode,count:0,net:0};g.count++;g.net+=e.netKg;groups.set(e.truckCode,g);}let trucks=[...groups.values()].sort((a,b)=>b.net-a.net);$('truckBreakdown').innerHTML=trucks.length?trucks.map(g=>`<tr><td>${escapeHTML(g.code)}</td><td class="number">${fmt(g.count)}</td><td class="number"><strong>${fmt(g.net)}</strong></td></tr>`).join(''):'<tr><td colspan="3" class="empty-row">No deliveries for this period.</td></tr>';$('recentRows').innerHTML=list.length?list.slice(0,6).map(e=>`<tr><td>${escapeHTML(e.date)} ${escapeHTML(e.time)}</td><td>${escapeHTML(e.truckCode)}</td><td>${escapeHTML(e.driverName)}</td><td><span class="pill ${e.category}">${e.category==='bio'?'Bio':'Non-Bio'}</span></td><td class="number"><strong>${fmt(e.netKg)} kg</strong></td></tr>`).join(''):'<tr><td colspan="5" class="empty-row">No deliveries yet. Record your first load.</td></tr>';drawChart(list);}
-function drawChart(entries){const byDay=new Map();for(const e of entries){const g=byDay.get(e.date)||{date:e.date,bio:0,nonbio:0};g[e.category]+=e.netKg;byDay.set(e.date,g);}let days=[...byDay.values()].sort((a,b)=>a.date.localeCompare(b.date)).slice(-15);const svg=$('dailyChart');if(!days.length){svg.innerHTML='<text x="360" y="130" text-anchor="middle" fill="#8a9ba7" font-size="16">No weighing data for the selected period</text>';return;}const w=720,h=250,base=220,left=52,right=20,max=Math.max(...days.map(e=>e.bio+e.nonbio),1)*1.18;let parts=[];for(let i=0;i<=4;i++){const y=base-(i/4)*190;parts.push(`<line x1="${left}" x2="${w-right}" y1="${y}" y2="${y}" stroke="#e6edf2"/><text x="${left-9}" y="${y+4}" text-anchor="end" fill="#8293a2" font-size="11">${fmt(max*i/4).replace(/\.\d+/,'')}</text>`);}const step=(w-left-right)/days.length;days.forEach((d,i)=>{const x=left+i*step+step*.16,bw=step*.68,blue=(d.nonbio/max)*190,green=(d.bio/max)*190;parts.push(`<rect x="${x}" y="${base-blue}" width="${bw}" height="${blue}" fill="#367fc5" rx="2"><title>${d.date}: Non-Bio ${fmt(d.nonbio)} kg</title></rect>`);parts.push(`<rect x="${x}" y="${base-blue-green}" width="${bw}" height="${green}" fill="#249982" rx="2"><title>${d.date}: Bio ${fmt(d.bio)} kg</title></rect>`);parts.push(`<text x="${x+bw/2}" y="${base+17}" text-anchor="middle" fill="#8293a2" font-size="${days.length>10?10:12}">${d.date.slice(5)}</text>`);});svg.innerHTML=parts.join('')+`<title>Stacked waste kg by date; showing last ${days.length} active days in selected range</title>`;}
+const range=selectedWeighingRange(period,from,to,list);
+const dayCount=range.elapsedDays;
+const completedEntries=dayCount?list.filter(e=>validDate(e.date)&&e.date>=range.from&&e.date<=range.elapsedTo):[];
+const completedSums=split(completedEntries);
+const completedTotal=total(completedEntries);
+const basisLines=[
+  ['kDailyTotal',completedTotal,'kg'],
+  ['kDailyBio',completedSums.bio,'kg'],
+  ['kDailyNonbio',completedSums.nonbio,'kg'],
+  ['kDailyLoads',completedEntries.length,'loads']
+];
+for(const [id,amount,unit] of basisLines){
+  const value=$(id);
+  value.textContent=dayCount?fmt(amount/dayCount)+(unit==='loads'?' loads/day':' kg/day'):'—';
+  const basis=value.closest('.kpi-daily').querySelector('[data-average-days]');
+  basis.textContent=dayCount
+    ? fmt(amount)+' '+unit+' ÷ '+fmt(dayCount)+' '+(range.elapsedDays<range.fullDays?'elapsed':'calendar')+' day'+(dayCount===1?'':'s')+' ('+range.from+' to '+range.elapsedTo+')'
+    : 'No elapsed weighing dates in this selection';
+}
+const groups=new Map();for(const e of list){const g=groups.get(e.truckCode)||{code:e.truckCode,count:0,net:0};g.count++;g.net+=e.netKg;groups.set(e.truckCode,g);}let trucks=[...groups.values()].sort((a,b)=>b.net-a.net);$('truckBreakdown').innerHTML=trucks.length?trucks.map(g=>`<tr><td>${escapeHTML(g.code)}</td><td class="number">${fmt(g.count)}</td><td class="number"><strong>${fmt(g.net)}</strong></td></tr>`).join(''):'<tr><td colspan="3" class="empty-row">No deliveries for this period.</td></tr>';$('recentRows').innerHTML=list.length?list.slice(0,6).map(e=>`<tr><td>${escapeHTML(e.date)} ${escapeHTML(e.time)}</td><td>${escapeHTML(e.truckCode)}</td><td>${escapeHTML(e.driverName)}</td><td><span class="pill ${e.category}">${e.category==='bio'?'Bio':'Non-Bio'}</span></td><td class="number"><strong>${fmt(e.netKg)} kg</strong></td></tr>`).join(''):'<tr><td colspan="5" class="empty-row">No deliveries yet. Record your first load.</td></tr>';drawChart(list,period,from,to);}
+function drawChart(entries,period,from,to){
+  const svg=$('dailyChart');
+  const range=selectedWeighingRange(period,from,to,entries);
+  const {mode,buckets}=chartBuckets(range);
+  const coverage=$('chartCoverage');
+  const subtitle=$('trendSubtitle');
+  if(!buckets.length){
+    svg.style.width='100%';
+    svg.style.minWidth='0';
+    svg.setAttribute('viewBox','0 0 720 260');
+    svg.innerHTML='<title>No valid weighing date range</title><text x="360" y="130" text-anchor="middle" fill="#8a9ba7" font-size="15">Choose a valid weighing date range to see the trend</text>';
+    subtitle.textContent='Kilograms by weighing date';
+    coverage.textContent=period==='all'?'No recorded weighing dates yet.':'Select a valid beginning and ending weighing date.';
+    return;
+  }
+  const dateBuckets=new Map();
+  for(const b of buckets){
+    for(let date=b.from;date<=b.to;date=shift(date,1))dateBuckets.set(date,b);
+  }
+  for(const e of entries){
+    const bucket=dateBuckets.get(e.date);
+    if(bucket&&(e.category==='bio'||e.category==='nonbio'))bucket[e.category]+=Number(e.netKg)||0;
+  }
+  const barWidth=mode==='day'?30:mode==='week'?50:68;
+  const left=58,right=20,base=218,height=184;
+  const width=Math.max(720,left+right+buckets.length*barWidth);
+  const high=Math.max(1,...buckets.map(b=>b.bio+b.nonbio))*1.15;
+  const step=(width-left-right)/buckets.length;
+  const parts=['<title>Waste weighed during '+range.from+' to '+range.to+'; all dates included, including days with zero deliveries</title>'];
+  for(let i=0;i<=4;i++){
+    const y=base-height*i/4;
+    parts.push('<line x1="'+left+'" x2="'+(width-right)+'" y1="'+y+'" y2="'+y+'" stroke="#e6edf2"/>');
+    parts.push('<text x="'+(left-8)+'" y="'+(y+4)+'" text-anchor="end" fill="#8293a2" font-size="11">'+fmt(Math.round(high*i/4))+'</text>');
+  }
+  const labelEvery=Math.max(1,Math.ceil(buckets.length/20));
+  buckets.forEach((b,i)=>{
+    const x=left+i*step+step*.15, bw=step*.70;
+    const blue=b.nonbio/high*height, green=b.bio/high*height;
+    const zero=b.bio+b.nonbio===0;
+    if(b.upcoming){
+      parts.push('<rect x="'+x+'" y="'+(base-height)+'" width="'+bw+'" height="'+height+'" fill="#f1f5f8" opacity=".8"><title>Upcoming weighing date: '+b.from+(b.from===b.to?'':' to '+b.to)+'</title></rect>');
+    }
+    if(zero)parts.push('<rect x="'+x+'" y="'+(base-3)+'" width="'+bw+'" height="3" fill="'+(b.upcoming?'#cbd5dc':'#9bb3c4')+'"><title>'+b.from+(b.from===b.to?'':' to '+b.to)+': 0 kg recorded'+(b.upcoming?' (upcoming)':'')+'</title></rect>');
+    if(blue>0)parts.push('<rect x="'+x+'" y="'+(base-blue)+'" width="'+bw+'" height="'+blue+'" rx="2" fill="#367fc5"><title>'+b.from+(b.from===b.to?'':' to '+b.to)+': Non-Bio '+fmt(b.nonbio)+' kg</title></rect>');
+    if(green>0)parts.push('<rect x="'+x+'" y="'+(base-blue-green)+'" width="'+bw+'" height="'+green+'" rx="2" fill="#249982"><title>'+b.from+(b.from===b.to?'':' to '+b.to)+': Bio '+fmt(b.bio)+' kg</title></rect>');
+    if(i%labelEvery===0||i===buckets.length-1){
+      const text=mode==='month'?b.from.slice(0,7):b.from.slice(5);
+      parts.push('<text x="'+(x+bw/2)+'" y="'+(base+20)+'" text-anchor="middle" fill="#718596" font-size="10">'+text+'</text>');
+    }
+  });
+  svg.setAttribute('viewBox','0 0 '+width+' 260');
+  svg.style.width=width+'px';
+  svg.style.minWidth=width+'px';
+  svg.innerHTML=parts.join('');
+  const unit=mode==='day'?'daily totals':mode==='week'?'weekly totals':'monthly totals';
+  subtitle.textContent='Kilograms • '+unit;
+  coverage.textContent='Weighing dates '+range.from+' to '+range.to+' • '+fmt(range.fullDays)+' calendar days covered • '+buckets.length+' '+(mode==='day'?'daily':mode==='week'?'weekly':'monthly')+' bars'+(range.elapsedDays<range.fullDays?' • pale sections mark upcoming dates':'')+'. Scroll sideways to see the full period.';
+}
 function entryNet(){const tare=$('entryTare').value,gross=$('entryGross').value;const valid=tare!==''&&gross!==''&&Number(tare)>=0&&Number(gross)>=0;const net=valid?Number(gross)-Number(tare):0;$('entryNet').textContent=valid&&net>=0?kg(net):'—';$('weightError').textContent=valid&&net<0?'Gross weight cannot be lower than empty truck weight.':'';return valid&&net>=0?net:null;}
 function resetEntry(){state.editId=null;$('entryForm').reset();const now=phNow();$('entryDate').value=now.date;$('entryTime').value=now.time;$('entryHeading').textContent='Record a truck weighing';$('editIndicator').textContent='New weighing record';$('saveEntry').textContent='Save weighing entry';entryNet();}
 function editEntry(id){const entry=currentEntries().find(e=>e.id===id);if(!entry)return toast('Entry not found.',true);if(!canCorrect(entry))return toast('You may correct only your own weighings; Admin can correct any.',true);state.editId=id;showTab('entry');const truck=state.trucks.find(t=>t.id===entry.truckId),driver=state.drivers.find(d=>d.id===entry.driverId);if(truck&&!truck.active){$('entryTruck').insertAdjacentHTML('beforeend',`<option value="${escapeHTML(truck.id)}">${escapeHTML(truck.code)} (inactive)</option>`);}if(driver&&!driver.active){$('entryDriver').insertAdjacentHTML('beforeend',`<option value="${escapeHTML(driver.id)}">${escapeHTML(driver.name)} (inactive)</option>`);}Object.entries({entryDate:entry.date,entryTime:entry.time,entryTruck:entry.truckId,entryDriver:entry.driverId,entryType:entry.category,entryTare:entry.tareKg,entryGross:entry.grossKg,entryNotes:entry.notes||''}).forEach(([k,v])=>$(k).value=v);$('entryHeading').textContent='Correct a weighing record';$('editIndicator').textContent='Correction: original preserved';$('saveEntry').textContent='Save correction';entryNet();}
@@ -140,7 +234,7 @@ function renderLogbook(){
   $('logNext').disabled=(state.logPage+1)*per>=entries.length;
 }
 
-// v1.2.6 Audit Trail: derived from the existing append-only weighing events and retained void requests.
+// v1.2.7 Audit Trail: derived from the existing append-only weighing events and retained void requests.
 // Never synthesize a historical fleet/user modification that was not recorded by the prior app.
 const AUDIT_PER_PAGE = 25;
 const AUDIT_TYPES = {created:'New weighing',corrected:'Correction',voided:'Voided',requested:'Void requested',approved:'Void approved',rejected:'Void rejected'};

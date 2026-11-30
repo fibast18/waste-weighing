@@ -1,5 +1,5 @@
-const CACHE = 'landfill-weighing-shell-v1.2.6';
-const FILES = ['./', './index.html', './styles.css?v=1.2.6', './app.js?v=1.2.6', './firebase-config.js?v=1.2.6', './manifest.webmanifest?v=1.2.6', './version.json', './icon-192.png?v=1.2.6', './icon-512.png?v=1.2.6', './apple-touch-icon.png?v=1.2.6'];
+const CACHE = 'landfill-weighing-shell-v1.2.7';
+const FILES = ['./', './index.html', './styles.css?v=1.2.7', './app.js?v=1.2.7', './firebase-config.js?v=1.2.7', './manifest.webmanifest?v=1.2.7', './version.json', './icon-192.png?v=1.2.7', './icon-512.png?v=1.2.7', './apple-touch-icon.png?v=1.2.7'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));
   self.skipWaiting();

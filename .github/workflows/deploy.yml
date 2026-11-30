@@ -35,6 +35,9 @@ jobs:
           node --check firebase-config.js
           node --check sw.js
 
+      - name: Test dashboard date, average, and chart ranges
+        run: node --test tests/dashboard-date-ranges.test.cjs
+
       - name: Check required files, version, and domain
         shell: bash
         run: |
