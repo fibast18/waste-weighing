@@ -162,24 +162,15 @@ service cloud.firestore {
         'id','month','revision','kind','status','createdAt','createdBy','createdByEmail',
         'from','to','totalKg','bioKg','nonbioKg','trips','activeDays','daily','busiest','sourceIds','previous'
       ])
-      && d.id == reportId && reportId.matches('^[0-9]{4}-(0[1-9]|1[0-2])-v[0-9]{3}
-  }
-}
-)
-      && d.month is string && d.month.matches('^[0-9]{4}-(0[1-9]|1[0-2])
-  }
-}
-)
+      && d.id == reportId && reportId.matches('^[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])-v[0-9][0-9][0-9]$')
+      && d.month is string && d.month.matches('^[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])$')
       && d.kind=='facility_received_monthly' && d.status=='finalized'
       && d.revision is int && d.revision>=1 && d.revision<=999
       && d.createdBy==request.auth.uid
       && d.createdByEmail is string && d.createdByEmail.size()<=254
       && d.createdAt is number && d.createdAt>0
       && d.from is string && d.from==d.month+'-01'
-      && d.to is string && d.to.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}
-  }
-}
-)
+      && d.to is string && d.to.matches('^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$')
       && d.totalKg is number && d.bioKg is number && d.nonbioKg is number
       && d.bioKg>=0 && d.nonbioKg>=0 && d.totalKg==d.bioKg+d.nonbioKg
       && d.trips is int && d.trips>0 && d.trips<=5000
