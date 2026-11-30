@@ -54,3 +54,25 @@
 @media(max-width:1100px){.audit-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:570px){.audit-filter-grid{grid-template-columns:1fr}.audit-toolbar-actions,.audit-toolbar-actions .btn{width:100%}.audit-detail-row{grid-template-columns:1fr;gap:3px}}
 @media print{#page-audit{display:none!important}}
+
+/* v1.2.6: each total is grouped with its selected-period daily average. */
+.kpi-daily-grid{align-items:stretch}
+.kpi-pair{display:grid;grid-template-rows:repeat(2,minmax(0,1fr));min-width:0;gap:12px}
+.kpi-pair>.kpi{min-width:0;overflow:hidden}
+.kpi-pair .kpi h3{font-size:clamp(16px,1.8vw,24px);line-height:1.2;overflow-wrap:anywhere;letter-spacing:-.5px}
+.kpi-daily{background:#f9fcfd;border-top:3px solid #b7cbd9}
+.kpi-daily-blue{border-top-color:#5c9ccd}
+.kpi-daily-green{border-top-color:#53ac97}
+.kpi-daily-amber{border-top-color:#e0af62}
+.kpi-daily-purple{border-top-color:#a292cc}
+.kpi-daily .kpi-icon{margin-bottom:10px}
+.kpi-daily [data-average-days]{display:block;line-height:1.35;white-space:normal}
+@media(max-width:700px){
+  .kpi-grid.kpi-daily-grid{grid-template-columns:1fr;gap:12px}
+  .kpi-pair{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto;gap:10px}
+  .kpi-pair>.kpi{padding:12px}
+  .kpi-pair .kpi h3{font-size:clamp(15px,3.7vw,19px);letter-spacing:-.35px}
+  .kpi-pair .kpi p{font-size:11px;line-height:1.3;min-height:2.6em}
+  .kpi-pair .kpi span{font-size:10px;line-height:1.3}
+  .kpi-pair .kpi-icon{margin-bottom:8px}
+}
