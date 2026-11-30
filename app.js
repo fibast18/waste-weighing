@@ -1,9 +1,9 @@
 'use strict';
-/* Landfill Waste Weighing v1.2.8 — role-based Firebase Auth, offline-first audited weighings. */
-const VERSION = '1.2.8';
+/* Landfill Waste Weighing v1.2.9 — role-based Firebase Auth, offline-first audited weighings. */
+const VERSION = '1.2.9';
 const DB_NAME = 'landfill-waste-weighing-v1';
-const STORES = ['entries', 'trucks', 'drivers', 'outbox', 'requests'];
-const state = {entries:[],trucks:[],drivers:[],outbox:[],requests:[],editId:null,tab:'overview',logPage:0,auditPage:0,duplicateReview:null};
+const STORES = ['entries', 'trucks', 'drivers', 'outbox', 'requests', 'monthlyReports'];
+const state = {entries:[],trucks:[],drivers:[],outbox:[],requests:[],monthlyReports:[],enroSelection:'draft',enroReportError:'',editId:null,tab:'overview',logPage:0,auditPage:0,duplicateReview:null};
 const cloud = {configured:false,ready:false,connecting:false,db:null,fs:null,auth:null,authFns:null,user:null,role:null,unsubs:[],membershipUnsub:null,busy:false,error:'',members:[],firebaseApp:null,appFns:null,userCreateBusy:false};
 const ROLES = ['admin','viewer','encoder'];
 const hasRole = (...roles) => !!cloud.user && roles.includes(cloud.role);
@@ -65,16 +65,80 @@ function chartBuckets(range){
 function toast(message,isError=false){const el=$('toast');el.textContent=message;el.classList.toggle('error',!!isError);el.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('show'),4300);}
 function safeError(err){return (err&&err.message)||String(err);}
 let database;
-function openDatabase(){return new Promise((resolve,reject)=>{const req=indexedDB.open(DB_NAME,2);req.onupgradeneeded=()=>{for(const name of STORES)if(!req.result.objectStoreNames.contains(name))req.result.createObjectStore(name,{keyPath:'id'});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
+function openDatabase(){return new Promise((resolve,reject)=>{const req=indexedDB.open(DB_NAME,3);req.onupgradeneeded=()=>{for(const name of STORES)if(!req.result.objectStoreNames.contains(name))req.result.createObjectStore(name,{keyPath:'id'});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
 function dbOp(store,mode,work){return new Promise((resolve,reject)=>{const tx=database.transaction(store,mode),object=tx.objectStore(store);let req,result;tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('Storage transaction aborted'));try{req=work(object);}catch(e){tx.abort();reject(e);return;}if(req){req.onsuccess=()=>{result=req.result;};req.onerror=()=>reject(req.error);}});}
 const localAll=store=>dbOp(store,'readonly',o=>o.getAll());
 const localGet=(store,id)=>dbOp(store,'readonly',o=>o.get(id));
 const localPut=(store,data)=>dbOp(store,'readwrite',o=>o.put(data));
 const localDelete=(store,id)=>dbOp(store,'readwrite',o=>o.delete(id));
-async function reload(){const [entries,trucks,drivers,outbox,requests]=await Promise.all(STORES.map(localAll));Object.assign(state,{entries,trucks,drivers,outbox,requests});renderAll();}
+async function reload(){const [entries,trucks,drivers,outbox,requests,monthlyReports]=await Promise.all(STORES.map(localAll));Object.assign(state,{entries,trucks,drivers,outbox,requests,monthlyReports});renderAll();}
 async function enqueue(store,record){const task={id:store+':'+record.id,store,recordId:record.id,at:Date.now()};await localPut('outbox',task);}
 async function saveRecord(store,record,send=true){if(!allowedStore(store))throw Error('Role not permitted to edit '+store);await localPut(store,record);if(send)await enqueue(store,record);await reload();if(send)void flushOutbox();}
-function headsAndConflicts(){const groups=new Map();for(const e of state.entries){const root=e.rootId||e.id;if(!groups.has(root))groups.set(root,[]);groups.get(root).push(e);}const active=[], conflicts=[];for(const [root,events] of groups){const superseded=new Set(events.map(e=>e.supersedesId).filter(Boolean));const leaves=events.filter(e=>!superseded.has(e.id));if(leaves.length>1)conflicts.push(root);const top=[...leaves].sort((a,b)=>b.createdAt-a.createdAt||b.id.localeCompare(a.id))[0];if(top?.kind==='measurement')active.push(top);}return {active:active.sort(byDateDesc),conflicts};}
+function headsAndConflicts(){return activeFromEvents(state.entries);}
+/* ENRO_MONTHLY_HELPERS_START */
+function monthBounds(month){
+  if(typeof month!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return null;
+  const from=month+'-01';
+  const next=shift(shift(from,35).slice(0,7)+'-01',0);
+  return {from,to:shift(next,-1)};
+}
+function priorMonth(month){
+  const dates=monthBounds(month);
+  return dates?shift(dates.from,-1).slice(0,7):'';
+}
+function activeFromEvents(events){
+  const groups=new Map();
+  for(const e of events){
+    const root=e.rootId||e.id;
+    if(!groups.has(root))groups.set(root,[]);
+    groups.get(root).push(e);
+  }
+  const active=[],conflicts=[];
+  for(const [root,history] of groups){
+    const superseded=new Set(history.map(e=>e.supersedesId).filter(Boolean));
+    const leaves=history.filter(e=>!superseded.has(e.id));
+    if(leaves.length>1)conflicts.push(root);
+    const top=[...leaves].sort((a,b)=>b.createdAt-a.createdAt||b.id.localeCompare(a.id))[0];
+    if(top?.kind==='measurement')active.push(top);
+  }
+  return {active:active.sort(byDateDesc),conflicts};
+}
+function monthlyFigures(month,allActive){
+  const dates=monthBounds(month);
+  if(!dates)return null;
+  const list=allActive.filter(e=>validDate(e.date)&&e.date>=dates.from&&e.date<=dates.to);
+  const dailyMap=new Map();
+  let bioKg=0,nonbioKg=0;
+  for(const e of list){
+    const amt=Number(e.netKg)||0;
+    if(e.category==='bio')bioKg+=amt;
+    else if(e.category==='nonbio')nonbioKg+=amt;
+    let day=dailyMap.get(e.date);
+    if(!day){day={date:e.date,bioKg:0,nonbioKg:0,trips:0};dailyMap.set(e.date,day);}
+    if(e.category==='bio')day.bioKg+=amt;else if(e.category==='nonbio')day.nonbioKg+=amt;
+    day.trips++;
+  }
+  const daily=[...dailyMap.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  const busiest=[...daily].sort((a,b)=>(b.bioKg+b.nonbioKg)-(a.bioKg+a.nonbioKg)||b.trips-a.trips||a.date.localeCompare(b.date)).slice(0,3);
+  return {month,from:dates.from,to:dates.to,bioKg,nonbioKg,totalKg:bioKg+nonbioKg,trips:list.length,activeDays:daily.length,daily,busiest,sourceIds:list.map(e=>e.id).sort()};
+}
+function comparisonForMonth(month,active){
+  const prev=monthlyFigures(priorMonth(month),active);
+  return prev&&prev.trips?{month:prev.month,available:true,totalKg:prev.totalKg,bioKg:prev.bioKg,nonbioKg:prev.nonbioKg,trips:prev.trips}:{month:priorMonth(month),available:false,totalKg:null,bioKg:null,nonbioKg:null,trips:null};
+}
+function signedMonthlySnapshot(month,events,revision,user,createdAt){
+  const {active,conflicts}=activeFromEvents(events);
+  const current=monthlyFigures(month,active);
+  if(!current||!current.trips)throw Error('No synced weighings were found for this month; missing records are not zero waste.');
+  const conflictsInMonth=conflicts.filter(root=>events.some(e=>(e.rootId||e.id)===root&&e.date>=current.from&&e.date<=current.to));
+  if(conflictsInMonth.length)throw Error('Conflicting correction histories exist this month. Resolve them before finalizing.');
+  const previous=comparisonForMonth(month,active);
+  const id=month+'-v'+String(revision).padStart(3,'0');
+  return {id,month,revision,kind:'facility_received_monthly',status:'finalized',createdAt,createdBy:user.uid,createdByEmail:user.email||'',from:current.from,to:current.to,
+    totalKg:current.totalKg,bioKg:current.bioKg,nonbioKg:current.nonbioKg,trips:current.trips,activeDays:current.activeDays,
+    daily:current.daily,busiest:current.busiest,sourceIds:current.sourceIds,previous};
+}
+/* ENRO_MONTHLY_HELPERS_END */
 const currentEntries=()=>headsAndConflicts().active;
 const total=arr=>arr.reduce((sum,x)=>sum+x.netKg,0);
 const split=arr=>({bio:total(arr.filter(e=>e.category==='bio')),nonbio:total(arr.filter(e=>e.category==='nonbio'))});
@@ -308,7 +372,7 @@ function renderLogbook(){
   $('logNext').disabled=(state.logPage+1)*per>=entries.length;
 }
 
-// v1.2.8 Audit Trail: derived from the existing append-only weighing events and retained void requests.
+// v1.2.9 Audit Trail: derived from the existing append-only weighing events and retained void requests.
 // Never synthesize a historical fleet/user modification that was not recorded by the prior app.
 const AUDIT_PER_PAGE = 25;
 const AUDIT_TYPES = {created:'New weighing',corrected:'Correction',voided:'Voided',requested:'Void requested',approved:'Void approved',rejected:'Void rejected'};
@@ -421,8 +485,121 @@ function exportAudit(){
   toast('Filtered audit trail exported to CSV.');
 }
 
+function enroTonnes(n){return fmt(Number(n)/1000)+' t';}
+function enroMonthName(month){const r=monthBounds(month);return r?new Intl.DateTimeFormat('en-PH',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(r.from+'T00:00:00Z')):month;}
+function enroComparison(current,previous,unit){
+  if(!previous.available)return 'Not available — no previous-month records';
+  const base=unit==='trips'?previous.trips:previous.totalKg,now=unit==='trips'?current.trips:current.totalKg;
+  if(!base)return 'Not comparable (no positive previous total)';
+  const delta=now-base,percent=delta/base*100;
+  return (delta>0?'+':'')+(unit==='trips'?fmt(delta)+' trips':enroTonnes(delta))+' ('+(percent>0?'+':'')+percent.toFixed(1)+'%)';
+}
+function enroArchiveFor(month){return [...state.monthlyReports].filter(r=>r.month===month&&r.kind==='facility_received_monthly'&&r.status==='finalized').sort((a,b)=>b.revision-a.revision);}
+function renderEnro(){
+  const month=$('enroMonth').value,archive=enroArchiveFor(month);
+  const select=$('enroArchiveSelect'),selection=state.enroSelection;
+  select.innerHTML='<option value="draft">Live draft — current weighing records</option>'+archive.map(r=>'<option value="'+escapeHTML(r.id)+'">Finalized v'+fmt(r.revision)+' • '+escapeHTML(auditDateTime(r.createdAt))+'</option>').join('');
+  if(selection!=='draft'&&archive.some(r=>r.id===selection))select.value=selection;
+  else {select.value='draft';state.enroSelection='draft';}
+  const fixed=archive.find(r=>r.id===state.enroSelection);
+  const all=currentEntries();
+  const current=monthlyFigures(month,all);
+  const preview=current?{...current,previous:comparisonForMonth(month,all)}:null;
+  const data=fixed||preview;
+  const hasData=!!(data&&data.trips>0);
+  const liveUnrecorded=state.enroSelection==='draft'&&!hasData;
+  $('enroMonthLabel').textContent=enroMonthName(month);
+  $('enroReportStatus').textContent=fixed?'FINALIZED • Revision '+fixed.revision:'LIVE DRAFT • Not finalized';
+  $('enroReportStatus').className='enro-status '+(fixed?'final':'draft');
+  $('enroMetadata').textContent=fixed?'Finalized '+auditDateTime(fixed.createdAt)+' (Asia/Manila) • By '+(fixed.createdByEmail||fixed.createdBy)+' • Immutable archive '+fixed.id:
+    'Live figures from records available on this device. Draft only; not an official finalized report.';
+  const previous=data?.previous||{month:priorMonth(month),available:false};
+  const value=key=>hasData?data[key]:null;
+  $('enroTotalTonnes').textContent=hasData?enroTonnes(value('totalKg')):'Not available';
+  $('enroBioTonnes').textContent=hasData?enroTonnes(value('bioKg')):'—';
+  $('enroNonbioTonnes').textContent=hasData?enroTonnes(value('nonbioKg')):'—';
+  $('enroBioShare').textContent=hasData&&data.totalKg>0?(data.bioKg/data.totalKg*100).toFixed(1)+'%':'—';
+  $('enroNonbioShare').textContent=hasData&&data.totalKg>0?(data.nonbioKg/data.totalKg*100).toFixed(1)+'%':'—';
+  $('enroTrips').textContent=hasData?fmt(data.trips):'Not available';
+  $('enroActiveDays').textContent=hasData?fmt(data.activeDays)+' recorded delivery day(s)':'No recorded weighings';
+  $('enroPreviousLabel').textContent='Previous month: '+enroMonthName(previous.month);
+  $('enroPreviousTotal').textContent=hasData?(previous.available?enroTonnes(previous.totalKg):'Not available'):'Not available';
+  $('enroPreviousTrips').textContent=hasData?(previous.available?fmt(previous.trips):'Not available'):'Not available';
+  $('enroChangeTotal').textContent=hasData?enroComparison(data,previous,'tonnes'):'Not comparable';
+  $('enroChangeTrips').textContent=hasData?enroComparison(data,previous,'trips'):'Not comparable';
+  $('enroTopDays').innerHTML=hasData?data.busiest.map((d,i)=>'<tr><td>'+fmt(i+1)+'</td><td>'+escapeHTML(d.date)+'</td><td class="number">'+fmt(d.trips)+'</td><td class="number">'+enroTonnes(d.bioKg+d.nonbioKg)+'</td></tr>').join(''):'<tr><td colspan="4">No recorded weighing dates — no volume inferred.</td></tr>';
+  $('enroCoverageNote').textContent=hasData?fmt(data.activeDays)+' day(s) with recorded deliveries • '+fmt(data.trips)+' recorded trips. Days without records are not proof that no waste was received.':'No recorded loads for this month in the available data. The received volume is unknown, not zero.';
+  $('enroArchiveInfo').textContent=state.enroReportError|| (archive.length?fmt(archive.length)+' finalized version(s) saved. Older versions remain unchanged after a new correction or amendment.':'No finalized version for this month yet. If a previous version exists on another device, it will appear after cloud synchronization.');
+  const latest=archive[0];
+  const save=$('enroFinalize');
+  save.hidden=!isAdmin();
+  save.textContent=latest?'Finalize amendment (v'+(latest.revision+1)+')':'Finalize monthly report';
+  const closed=month<phNow().date.slice(0,7);
+  save.disabled=!isAdmin()||!closed||!hasData||!!fixed||state.outbox.length>0;
+  $('enroFinalizeHint').textContent=!isAdmin()?'Admin finalizes; all approved users can view and print archived reports.':!closed?'Only a completed month can be finalized. Current-month figures remain a live draft.':state.outbox.length?'This device has '+fmt(state.outbox.length)+' unsynced operation(s). Synchronize before finalizing.':!hasData?'Missing entries cannot be finalized as a zero-waste report.':fixed?'Viewing an archived version. Choose Live draft to create an amendment.':'Finalize after reconciling your records and checking that other encoders have synced their devices.';
+  $('enroReviewedLabel').hidden=!isAdmin()||!!fixed||!closed;
+  $('enroPrint').disabled=!hasData;
+  $('enroDownload').disabled=!fixed;
+  if(fixed){
+    const liveTotal=preview?.totalKg;
+    $('enroCorrectionNote').textContent=preview?.trips&& (liveTotal!==fixed.totalKg||preview.trips!==fixed.trips||preview.bioKg!==fixed.bioKg)
+      ?'Current live entries differ from this finalized version. The archived report has not changed. Select Live draft to review the corrected figures or finalize an explicit amendment.'
+      :'Finalized values are preserved as originally submitted, independent of subsequent weighing corrections.';
+  }else{
+    $('enroCorrectionNote').textContent='This preview is recalculated from the currently available active entries. A finalized archive becomes a separate, permanent snapshot; later corrections require an explicitly labeled amendment.';
+  }
+}
+async function finalizeEnro(){
+  if(!requireRole('admin'))return;
+  const month=$('enroMonth').value;
+  if(!monthBounds(month)||month>=phNow().date.slice(0,7))return toast('Select a completed month, not the current or a future month.',true);
+  if(state.enroSelection!=='draft')return toast('Choose Live draft before making a new finalized revision.',true);
+  if(!navigator.onLine||!cloud.ready||!cloud.db||!cloud.fs)return toast('Connect to Firebase while online before finalizing.',true);
+  if(state.outbox.length)return toast('This device still has unsynced records. Sync those first.',true);
+  if(!$('enroReviewed').checked)return toast('Please confirm that the reporting data and all device sync statuses were reviewed.',true);
+  const btn=$('enroFinalize');
+  btn.disabled=true;
+  try{
+    const entrySnapshot=await cloud.fs.getDocsFromServer(cloud.fs.collection(cloud.db,'entries'));
+    const reportSnapshot=await cloud.fs.getDocsFromServer(cloud.fs.collection(cloud.db,'monthly_reports'));
+    const events=entrySnapshot.docs.map(d=>d.data()).filter(e=>e&&e.id);
+    const versions=reportSnapshot.docs.map(d=>d.data()).filter(d=>d.month===month&&Number.isInteger(d.revision)&&d.status==='finalized');
+    const revision=Math.max(0,...versions.map(r=>r.revision))+1;
+    if(revision>999)throw Error('Maximum archive revision number reached.');
+    const record=signedMonthlySnapshot(month,events,revision,cloud.user,Date.now());
+    const question='Finalize '+enroMonthName(month)+' revision '+revision+' using '+fmt(record.trips)+' server-synced trips and '+enroTonnes(record.totalKg)+'?\\n\\nThis creates an immutable copy. Previous reports are never overwritten. You are responsible for confirming all devices have synchronized.';
+    if(!confirm(question))return;
+    const ref=cloud.fs.doc(cloud.db,'monthly_reports',record.id);
+    await cloud.fs.setDoc(ref,record);
+    await localPut('monthlyReports',record);
+    state.enroReportError='';
+    state.enroSelection=record.id;
+    $('enroReviewed').checked=false;
+    await reload();
+    toast('Monthly ENRO report finalized and saved to Firebase as '+record.id+'.');
+  }catch(e){
+    state.enroReportError='Finalization unavailable: '+safeError(e)+'. The updated monthly_reports Firestore rules must be published in Firebase Console.';
+    toast(state.enroReportError,true);
+    renderEnro();
+  }finally{btn.disabled=false;renderEnro();}
+}
+function printEnro(){
+  if(!$('enroMonth').value||$('enroPrint').disabled)return;
+  document.body.classList.add('print-enro');
+  document.body.classList.remove('print-ledger');
+  window.print();
+}
+function downloadFinalEnro(){
+  const fixed=state.monthlyReports.find(r=>r.id===state.enroSelection);
+  if(!fixed)return toast('Choose a finalized archive version before downloading JSON.',true);
+  downloadText('ENRO-'+fixed.id+'.json',JSON.stringify(fixed,null,2),'application/json;charset=utf-8');
+}
+function startLedgerPrint(){
+  renderReport();document.body.classList.remove('print-enro');document.body.classList.add('print-ledger');window.print();
+}
+
 function reportData(){const from=$('reportFrom').value,to=$('reportTo').value,truck=$('reportTruck').value,type=$('reportType').value;return currentEntries().filter(e=>inRange(e,from,to)&&(truck==='all'||e.truckId===truck)&&(type==='all'||e.category===type)).sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time));}
-function renderReport(){const entries=reportData(),sums=split(entries),bioGross=entries.filter(e=>e.category==='bio').reduce((n,e)=>n+e.grossKg,0),nonGross=entries.filter(e=>e.category==='nonbio').reduce((n,e)=>n+e.grossKg,0);const truck=$('reportTruck').value,truckName=truck==='all'?'ALL GARBAGE TRUCKS':(state.trucks.find(t=>t.id===truck)?.code||'SELECTED TRUCK');$('reportSubtitle').textContent=`${truckName} • ${$('reportFrom').value||'Beginning'} to ${$('reportTo').value||'Present'}`;$('reportRows').innerHTML=entries.length?entries.map(e=>`<tr><td>${escapeHTML(e.date)}</td><td>${escapeHTML(e.time)}</td><td>${escapeHTML(e.truckCode)}</td><td class="number">${fmt(e.tareKg)}</td><td class="number">${e.category==='nonbio'?fmt(e.grossKg):''}</td><td class="number">${e.category==='bio'?fmt(e.grossKg):''}</td><td class="number">${e.category==='nonbio'?fmt(e.netKg):''}</td><td class="number">${e.category==='bio'?fmt(e.netKg):''}</td><td>${escapeHTML(e.driverName)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty-row">No weighings match this report.</td></tr>';$('reportFooter').innerHTML=`<tr><td colspan="4">TOTAL • ${fmt(entries.length)} LOADS</td><td class="number">${fmt(nonGross)}</td><td class="number">${fmt(bioGross)}</td><td class="number">${fmt(sums.nonbio)}</td><td class="number">${fmt(sums.bio)}</td><td></td></tr>`;$('reportSummary').textContent=`GRAND TOTAL NET WASTE: ${kg(sums.bio+sums.nonbio)}  |  Bio: ${kg(sums.bio)}  |  Non-Bio: ${kg(sums.nonbio)}`;}
+function renderReport(){const entries=reportData(),sums=split(entries),bioGross=entries.filter(e=>e.category==='bio').reduce((n,e)=>n+e.grossKg,0),nonGross=entries.filter(e=>e.category==='nonbio').reduce((n,e)=>n+e.grossKg,0);const truck=$('reportTruck').value,truckName=truck==='all'?'ALL GARBAGE TRUCKS':(state.trucks.find(t=>t.id===truck)?.code||'SELECTED TRUCK');$('reportSubtitle').textContent=`${truckName} • ${$('reportFrom').value||'Beginning'} to ${$('reportTo').value||'Present'}`;$('reportRows').innerHTML=entries.length?entries.map(e=>`<tr><td>${escapeHTML(e.date)}</td><td>${escapeHTML(e.time)}</td><td>${escapeHTML(e.truckCode)}</td><td class="number">${fmt(e.tareKg)}</td><td class="number">${e.category==='nonbio'?fmt(e.grossKg):''}</td><td class="number">${e.category==='bio'?fmt(e.grossKg):''}</td><td class="number">${e.category==='nonbio'?fmt(e.netKg):''}</td><td class="number">${e.category==='bio'?fmt(e.netKg):''}</td><td>${escapeHTML(e.driverName)}</td></tr>`).join(''):'<tr><td colspan="9" class="empty-row">No weighings match this report.</td></tr>';$('reportFooter').innerHTML=entries.length?`<tr><td colspan="4">TOTAL • ${fmt(entries.length)} LOADS</td><td class="number">${fmt(nonGross)}</td><td class="number">${fmt(bioGross)}</td><td class="number">${fmt(sums.nonbio)}</td><td class="number">${fmt(sums.bio)}</td><td></td></tr>`:'<tr><td colspan="9">No recorded loads for selected dates — waste amount unknown.</td></tr>';$('reportSummary').textContent=entries.length?`TOTAL WASTE RECEIVED AT FACILITY: ${kg(sums.bio+sums.nonbio)}  |  Bio: ${kg(sums.bio)}  |  Non-Bio: ${kg(sums.nonbio)}`:'NO WEIGHINGS RECORDED — RECEIVED QUANTITY UNKNOWN';renderEnro();}
 function csvCell(v){let s=String(v??'');if(/^[\s]*[=+@-]/.test(s)&&!/^\d{4}-\d{2}-\d{2}$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}
 function makeCSV(rows){return '\ufeff'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n');}
 function downloadText(filename,content,type){const url=URL.createObjectURL(new Blob([content],{type}));const a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);}
@@ -434,7 +611,7 @@ async function addDriver(ev){ev.preventDefault();if(!requireRole('admin'))return
 async function fleetAction(kind,id,action){if(!requireRole('admin'))return;const store=kind==='truck'?'trucks':'drivers',obj=state[store].find(x=>x.id===id);if(!obj)return;if(action==='toggle'){const label=obj.active?'deactivate':'reactivate';if(!confirm(`Do you want to ${label} ${kind==='truck'?obj.code:obj.name}?`))return;await saveRecord(store,{...obj,active:!obj.active,updatedAt:Date.now()});return;}if(kind==='truck'){const code=prompt('Truck code:',obj.code);if(code===null)return;const val=code.trim().toUpperCase();if(!val)return toast('Truck code cannot be blank.',true);if(state.trucks.some(t=>t.id!==id&&t.code.toUpperCase()===val))return toast('Truck code is already used.',true);const answer=prompt('Standard empty truck weight (kg):',String(obj.tareKg));if(answer===null)return;const tare=Number(answer);if(!answer.trim()||!isNum(tare)||tare<0)return toast('Invalid weight.',true);await saveRecord(store,{...obj,code:val,tareKg:tare,updatedAt:Date.now()});}else{const name=prompt("Driver's full name:",obj.name);if(name===null)return;const val=name.trim();if(!val)return toast('Driver name cannot be blank.',true);await saveRecord(store,{...obj,name:val,updatedAt:Date.now()});}toast('Directory updated. Existing load history remains unchanged.');}
 function deviceId(){let id=localStorage.getItem('landfill-device-id');if(!id){id=uid();localStorage.setItem('landfill-device-id',id);}return id;}
 function renderStorage(){$('localCounts').textContent=`${fmt(currentEntries().length)} active loads, ${fmt(state.entries.length)} audit events, ${fmt(state.trucks.length)} trucks, ${fmt(state.drivers.length)} drivers. ${fmt(state.outbox.length)} operations awaiting cloud sync.`;}
-async function exportBackup(){if(!requireRole('admin'))return;const data={format:'landfill-weighing-backup',schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),timezone:'Asia/Manila',entries:state.entries,trucks:state.trucks,drivers:state.drivers};downloadText(`landfill-weighing-backup-${phNow().date}.json`,JSON.stringify(data,null,2),'application/json;charset=utf-8');toast('JSON backup downloaded.');}
+async function exportBackup(){if(!requireRole('admin'))return;const data={format:'landfill-weighing-backup',schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),timezone:'Asia/Manila',entries:state.entries,trucks:state.trucks,drivers:state.drivers,finalizedReports:state.monthlyReports};downloadText(`landfill-weighing-backup-${phNow().date}.json`,JSON.stringify(data,null,2),'application/json;charset=utf-8');toast('JSON backup downloaded.');}
 function validateImportEntry(e){return e&&typeof e.id==='string'&&e.id.length<150&&['measurement','void'].includes(e.kind)&&typeof e.rootId==='string'&&typeof e.supersedesId==='string'&&['bio','nonbio'].includes(e.category)&&validDate(e.date)&&validTime(e.time)&&isNum(e.tareKg)&&isNum(e.grossKg)&&isNum(e.netKg)&&e.tareKg>=0&&e.grossKg>=e.tareKg&&Math.abs(e.netKg-(e.grossKg-e.tareKg))<.00001&&isNum(e.createdAt)&&typeof e.truckId==='string'&&typeof e.truckCode==='string'&&typeof e.driverId==='string'&&typeof e.driverName==='string';}
 async function importBackup(ev){if(!requireRole('admin'))return;const file=ev.target.files?.[0];ev.target.value='';if(!file)return;try{if(file.size>25*1024*1024)throw Error('Backup file exceeds 25 MB.');const data=JSON.parse(await file.text());if(data.format!=='landfill-weighing-backup'||data.schema!==1||!Array.isArray(data.entries)||!Array.isArray(data.trucks)||!Array.isArray(data.drivers))throw Error('Not a compatible backup format.');if(!data.entries.every(validateImportEntry))throw Error('Some weighing events are invalid or have inconsistent net weights.');if(!data.trucks.every(t=>typeof t.id==='string'&&typeof t.code==='string'&&isNum(t.tareKg)&&t.tareKg>=0&&typeof t.active==='boolean')||!data.drivers.every(d=>typeof d.id==='string'&&typeof d.name==='string'&&typeof d.active==='boolean'))throw Error('Invalid truck or driver records.');if(!confirm(`Import ${data.entries.length} audit events, ${data.trucks.length} trucks and ${data.drivers.length} drivers? Existing records are never overwritten; new entries queue for cloud sync.`))return;let count=0;for(const store of ['trucks','drivers','entries']){for(const incoming of data[store]){if(await localGet(store,incoming.id))continue;const clean=store==='entries'?{id:incoming.id,kind:incoming.kind,rootId:incoming.rootId,supersedesId:incoming.supersedesId,truckId:incoming.truckId,truckCode:incoming.truckCode,driverId:incoming.driverId,driverName:incoming.driverName,date:incoming.date,time:incoming.time,category:incoming.category,tareKg:incoming.tareKg,grossKg:incoming.grossKg,netKg:incoming.netKg,notes:String(incoming.notes||'').slice(0,1000),createdAt:incoming.createdAt,createdBy:String(incoming.createdBy||''),deviceId:String(incoming.deviceId||'')}:store==='trucks'?{id:incoming.id,code:incoming.code,tareKg:incoming.tareKg,active:incoming.active,updatedAt:incoming.updatedAt||Date.now()}:{id:incoming.id,name:incoming.name,active:incoming.active,updatedAt:incoming.updatedAt||Date.now()};await localPut(store,clean);await enqueue(store,clean);count++;}}await reload();toast(`Imported ${count} new records. ${count?'Sync queued when online.':'Everything was already present.'}`);void flushOutbox();}catch(e){toast('Import failed: '+safeError(e),true);}}
 function configReady(){const c=window.LANDFILL_FIREBASE_CONFIG||{};return !!(c.apiKey&&c.projectId&&c.appId&&!String(c.apiKey).includes('PASTE')&&!String(c.projectId).includes('YOUR_')&&!String(c.appId).includes('PASTE'));}
@@ -544,6 +721,25 @@ function listenToCloud(){
       if(e.code==='permission-denied')void authorizeUser(cloud.user);
     });cloud.unsubs.push(unsub);
   }
+  // Monthly report archives are immutable documents; cache for offline view/printing.
+  // Failure to read the new collection must not lock users out of weighing operations.
+  cloud.unsubs.push(cloud.fs.onSnapshot(cloud.fs.collection(cloud.db,'monthly_reports'),snapshot=>{
+    void (async()=>{
+      let changed=false;
+      for(const doc of snapshot.docs){
+        const record=doc.data();
+        if(!record||record.id!==doc.id||record.kind!=='facility_received_monthly'||record.status!=='finalized')continue;
+        const existing=await localGet('monthlyReports',doc.id);
+        if(!existing){await localPut('monthlyReports',record);changed=true;}
+      }
+      state.enroReportError='';
+      if(changed)await reload();
+      else if(state.tab==='reports')renderEnro();
+    })().catch(e=>{state.enroReportError='Cannot cache finalized ENRO reports: '+safeError(e);if(state.tab==='reports')renderEnro();});
+  },e=>{
+    state.enroReportError='Finalized reports not available from Firebase: '+safeError(e)+'. Publish the updated Firestore rules to enable the shared archive.';
+    if(state.tab==='reports')renderEnro();
+  }));
   if(isAdmin()){
     cloud.unsubs.push(cloud.fs.onSnapshot(cloud.fs.collection(cloud.db,'members'),snapshot=>{
       cloud.members=snapshot.docs.map(d=>({uid:d.id,...d.data()}));renderUsers();renderAudit();
@@ -683,6 +879,13 @@ async function decideRequest(id,approve){
 }
 
 async function checkUpdates(){if(!navigator.onLine)return toast('Internet is required to check for updates.',true);try{const resp=await fetch('./version.json?check='+Date.now(),{cache:'no-store'});if(!resp.ok)throw Error('Version file is not available');const data=await resp.json();if(data.version&&data.version!==VERSION){if(confirm(`Published version ${data.version} differs from installed ${VERSION}. Reload to get the latest app? Ensure local data is backed up first.`)){const reg=await navigator.serviceWorker?.getRegistration();if(reg){await reg.update();reg.waiting?.postMessage('SKIP_WAITING');}const url=new URL(location.href);url.searchParams.set('app-update',data.version);location.replace(url.href);}}else toast('You are using the latest published version ('+VERSION+').');}catch(e){toast('Unable to check updates: '+safeError(e),true);}}
-function bindUI(){$('attentionActions').addEventListener('click',ev=>{const b=ev.target.closest('[data-attention]');if(b)reviewAttention(b.dataset.attention);});$('syncReviewRows').addEventListener('click',ev=>{const b=ev.target.closest('[data-pending-audit]');if(!b)return;showTab('audit');showAuditDetails(b.dataset.pendingAudit);});document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.go)));$('quickAdd').addEventListener('click',()=>{resetEntry();showTab('entry');});for(const id of ['period','dashFrom','dashTo'])$(id).addEventListener('change',renderOverview);for(const id of ['logSearch','logType','logTruck'])$(id).addEventListener(id==='logSearch'?'input':'change',()=>{state.logPage=0;renderLogbook();});$('logPrev').onclick=()=>{state.logPage--;renderLogbook();};$('logNext').onclick=()=>{state.logPage++;renderLogbook();};for(const id of ['auditType','auditFrom','auditTo','auditSearch'])$(id).addEventListener(id==='auditSearch'?'input':'change',()=>{state.auditPage=0;renderAudit();});$('auditClear').onclick=()=>{$('auditType').value='all';$('auditFrom').value='';$('auditTo').value='';$('auditSearch').value='';state.auditPage=0;renderAudit();};$('auditExport').onclick=exportAudit;$('auditPrev').onclick=()=>{state.auditPage--;renderAudit();};$('auditNext').onclick=()=>{state.auditPage++;renderAudit();};$('auditRows').addEventListener('click',ev=>{const b=ev.target.closest('[data-audit-detail]');if(b)showAuditDetails(b.dataset.auditDetail);});$('auditClose').onclick=()=>{$('auditDialog').close?.();$('auditDialog').removeAttribute('open');};$('entryTruck').onchange=()=>{if(state.editId)return;const t=state.trucks.find(x=>x.id===$('entryTruck').value);if(t)$('entryTare').value=t.tareKg;entryNet();};for(const id of ['entryTare','entryGross'])$(id).addEventListener('input',entryNet);$('entryForm').addEventListener('submit',ev=>void submitEntry(ev));$('resetEntry').addEventListener('click',resetEntry);$('addFromEntry').onclick=()=>isAdmin()?showTab('fleet'):toast('Ask the Admin to register trucks or drivers.',true);$('analysisQuality').addEventListener('click',ev=>{if(ev.target.closest('[data-review-duplicates]'))reviewDuplicates();});$('clearDuplicateReview').addEventListener('click',clearDuplicateReview);$('logRows').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b?.dataset.edit)editEntry(b.dataset.edit);if(b?.dataset.void)void voidEntry(b.dataset.void);});for(const id of ['reportFrom','reportTo','reportTruck','reportType'])$(id).addEventListener('change',renderReport);$('buildReport').onclick=renderReport;$('printReport').onclick=()=>{renderReport();window.print();};$('exportReport').onclick=()=>exportCSV(reportData(),`landfill-report-${$('reportFrom').value||'all'}-${$('reportTo').value||'all'}.csv`);$('aiPeriod').onchange=renderAnalytics;$('refreshAI').onclick=renderAnalytics;$('truckForm').addEventListener('submit',ev=>void addTruck(ev));$('driverForm').addEventListener('submit',ev=>void addDriver(ev));$('truckRows').onclick=ev=>{const b=ev.target.closest('button');if(b?.dataset.truckEdit)void fleetAction('truck',b.dataset.truckEdit,'edit');if(b?.dataset.truckToggle)void fleetAction('truck',b.dataset.truckToggle,'toggle');};$('driverRows').onclick=ev=>{const b=ev.target.closest('button');if(b?.dataset.driverEdit)void fleetAction('driver',b.dataset.driverEdit,'edit');if(b?.dataset.driverToggle)void fleetAction('driver',b.dataset.driverToggle,'toggle');};$('exportBackup').onclick=()=>void exportBackup();$('importBackup').addEventListener('change',ev=>void importBackup(ev));$('exportAllCSV').onclick=()=>exportCSV(currentEntries().sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time)),`landfill-all-records-${phNow().date}.csv`);$('checkUpdates').onclick=()=>void checkUpdates();$('syncNow').onclick=()=>{if(!cloud.user||!cloud.role)return toast('Sign in first.',true);if(!cloud.ready)void connectFirebase();else void flushOutbox();};window.addEventListener('online',()=>{updateStatuses();if(cloud.auth&&cloud.user)void authorizeUser(cloud.user);else if(!cloud.auth)void connectFirebase();});window.addEventListener('offline',updateStatuses);$('loginForm').addEventListener('submit',ev=>void submitLogin(ev));$('signOutTop').onclick=()=>void signOut();$('signOutSettings').onclick=()=>void signOut();$('signOutGate').onclick=()=>void signOut();$('memberForm').addEventListener('submit',ev=>void addMember(ev));$('generateMemberPassword').onclick=generateTemporaryPassword;$('showMemberPassword').onchange=ev=>{$('memberPassword').type=ev.target.checked?'text':'password';};$('editMemberForm').addEventListener('submit',ev=>void saveMemberEdit(ev));$('cancelMemberEdit').onclick=()=>{$('editUserDialog').close?.();$('editUserDialog').hidden=true;};$('userRows').addEventListener('click',ev=>{const e=ev.target.closest('[data-user-edit]'),r=ev.target.closest('[data-user-reset]');if(e)editMember(e.dataset.userEdit);if(r)void sendMemberReset(r.dataset.userReset);});$('requestRows').addEventListener('click',ev=>{const a=ev.target.closest('[data-request-approve]'),r=ev.target.closest('[data-request-reject]');if(a)void decideRequest(a.dataset.requestApprove,true);if(r)void decideRequest(r.dataset.requestReject,false);});}
-async function initialize(){try{document.querySelectorAll('[data-app-version]').forEach(el=>el.textContent=VERSION);database=await openDatabase();const now=phNow();for(const id of ['entryDate','reportTo','dashTo'])$(id).value=now.date;for(const id of ['reportFrom','dashFrom'])$(id).value=now.date.slice(0,7)+'-01';$('entryTime').value=now.time;bindUI();await reload();showGate('Checking Firebase authentication…');if('serviceWorker' in navigator&&location.protocol.startsWith('http')){navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline worker registration failed:',e));}void connectFirebase();}catch(e){$('authMessage').textContent='App startup failed before login: '+safeError(e);document.querySelector('.content').innerHTML=`<div class="panel"><h2>App startup issue</h2><p>The app could not finish starting. Your saved weighing records have not been intentionally changed or cleared. Reopen while online after installing the fixed release.</p><p class="danger-text">${escapeHTML(safeError(e))}</p></div>`;}}
+function bindUI(){$('attentionActions').addEventListener('click',ev=>{const b=ev.target.closest('[data-attention]');if(b)reviewAttention(b.dataset.attention);});$('syncReviewRows').addEventListener('click',ev=>{const b=ev.target.closest('[data-pending-audit]');if(!b)return;showTab('audit');showAuditDetails(b.dataset.pendingAudit);});document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.go)));$('quickAdd').addEventListener('click',()=>{resetEntry();showTab('entry');});for(const id of ['period','dashFrom','dashTo'])$(id).addEventListener('change',renderOverview);for(const id of ['logSearch','logType','logTruck'])$(id).addEventListener(id==='logSearch'?'input':'change',()=>{state.logPage=0;renderLogbook();});$('logPrev').onclick=()=>{state.logPage--;renderLogbook();};$('logNext').onclick=()=>{state.logPage++;renderLogbook();};for(const id of ['auditType','auditFrom','auditTo','auditSearch'])$(id).addEventListener(id==='auditSearch'?'input':'change',()=>{state.auditPage=0;renderAudit();});$('auditClear').onclick=()=>{$('auditType').value='all';$('auditFrom').value='';$('auditTo').value='';$('auditSearch').value='';state.auditPage=0;renderAudit();};$('auditExport').onclick=exportAudit;$('auditPrev').onclick=()=>{state.auditPage--;renderAudit();};$('auditNext').onclick=()=>{state.auditPage++;renderAudit();};$('auditRows').addEventListener('click',ev=>{const b=ev.target.closest('[data-audit-detail]');if(b)showAuditDetails(b.dataset.auditDetail);});$('auditClose').onclick=()=>{$('auditDialog').close?.();$('auditDialog').removeAttribute('open');};$('entryTruck').onchange=()=>{if(state.editId)return;const t=state.trucks.find(x=>x.id===$('entryTruck').value);if(t)$('entryTare').value=t.tareKg;entryNet();};for(const id of ['entryTare','entryGross'])$(id).addEventListener('input',entryNet);$('entryForm').addEventListener('submit',ev=>void submitEntry(ev));$('resetEntry').addEventListener('click',resetEntry);$('addFromEntry').onclick=()=>isAdmin()?showTab('fleet'):toast('Ask the Admin to register trucks or drivers.',true);$('analysisQuality').addEventListener('click',ev=>{if(ev.target.closest('[data-review-duplicates]'))reviewDuplicates();});$('clearDuplicateReview').addEventListener('click',clearDuplicateReview);$('logRows').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b?.dataset.edit)editEntry(b.dataset.edit);if(b?.dataset.void)void voidEntry(b.dataset.void);});for(const id of ['reportFrom','reportTo','reportTruck','reportType'])$(id).addEventListener('change',renderReport);$('enroMonth').onchange=()=>{state.enroSelection='draft';$('enroReviewed').checked=false;renderEnro();};
+$('enroArchiveSelect').onchange=ev=>{state.enroSelection=ev.target.value;renderEnro();};
+$('enroPreview').onclick=()=>{state.enroSelection='draft';renderEnro();};
+$('enroFinalize').onclick=()=>void finalizeEnro();
+$('enroPrint').onclick=printEnro;
+$('enroDownload').onclick=downloadFinalEnro;
+window.addEventListener('afterprint',()=>{document.body.classList.remove('print-enro','print-ledger');});
+$('buildReport').onclick=renderReport;$('printReport').onclick=startLedgerPrint;$('exportReport').onclick=()=>exportCSV(reportData(),`landfill-report-${$('reportFrom').value||'all'}-${$('reportTo').value||'all'}.csv`);$('aiPeriod').onchange=renderAnalytics;$('refreshAI').onclick=renderAnalytics;$('truckForm').addEventListener('submit',ev=>void addTruck(ev));$('driverForm').addEventListener('submit',ev=>void addDriver(ev));$('truckRows').onclick=ev=>{const b=ev.target.closest('button');if(b?.dataset.truckEdit)void fleetAction('truck',b.dataset.truckEdit,'edit');if(b?.dataset.truckToggle)void fleetAction('truck',b.dataset.truckToggle,'toggle');};$('driverRows').onclick=ev=>{const b=ev.target.closest('button');if(b?.dataset.driverEdit)void fleetAction('driver',b.dataset.driverEdit,'edit');if(b?.dataset.driverToggle)void fleetAction('driver',b.dataset.driverToggle,'toggle');};$('exportBackup').onclick=()=>void exportBackup();$('importBackup').addEventListener('change',ev=>void importBackup(ev));$('exportAllCSV').onclick=()=>exportCSV(currentEntries().sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time)),`landfill-all-records-${phNow().date}.csv`);$('checkUpdates').onclick=()=>void checkUpdates();$('syncNow').onclick=()=>{if(!cloud.user||!cloud.role)return toast('Sign in first.',true);if(!cloud.ready)void connectFirebase();else void flushOutbox();};window.addEventListener('online',()=>{updateStatuses();if(cloud.auth&&cloud.user)void authorizeUser(cloud.user);else if(!cloud.auth)void connectFirebase();});window.addEventListener('offline',updateStatuses);$('loginForm').addEventListener('submit',ev=>void submitLogin(ev));$('signOutTop').onclick=()=>void signOut();$('signOutSettings').onclick=()=>void signOut();$('signOutGate').onclick=()=>void signOut();$('memberForm').addEventListener('submit',ev=>void addMember(ev));$('generateMemberPassword').onclick=generateTemporaryPassword;$('showMemberPassword').onchange=ev=>{$('memberPassword').type=ev.target.checked?'text':'password';};$('editMemberForm').addEventListener('submit',ev=>void saveMemberEdit(ev));$('cancelMemberEdit').onclick=()=>{$('editUserDialog').close?.();$('editUserDialog').hidden=true;};$('userRows').addEventListener('click',ev=>{const e=ev.target.closest('[data-user-edit]'),r=ev.target.closest('[data-user-reset]');if(e)editMember(e.dataset.userEdit);if(r)void sendMemberReset(r.dataset.userReset);});$('requestRows').addEventListener('click',ev=>{const a=ev.target.closest('[data-request-approve]'),r=ev.target.closest('[data-request-reject]');if(a)void decideRequest(a.dataset.requestApprove,true);if(r)void decideRequest(r.dataset.requestReject,false);});}
+async function initialize(){try{document.querySelectorAll('[data-app-version]').forEach(el=>el.textContent=VERSION);database=await openDatabase();const now=phNow();for(const id of ['entryDate','reportTo','dashTo'])$(id).value=now.date;for(const id of ['reportFrom','dashFrom'])$(id).value=now.date.slice(0,7)+'-01';$('entryTime').value=now.time;$('enroMonth').value=priorMonth(now.date.slice(0,7));bindUI();await reload();showGate('Checking Firebase authentication…');if('serviceWorker' in navigator&&location.protocol.startsWith('http')){navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline worker registration failed:',e));}void connectFirebase();}catch(e){$('authMessage').textContent='App startup failed before login: '+safeError(e);document.querySelector('.content').innerHTML=`<div class="panel"><h2>App startup issue</h2><p>The app could not finish starting. Your saved weighing records have not been intentionally changed or cleared. Reopen while online after installing the fixed release.</p><p class="danger-text">${escapeHTML(safeError(e))}</p></div>`;}}
 initialize();

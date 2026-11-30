@@ -150,6 +150,52 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','reviewedBy','reviewedAt','decisionNote','resolutionEventId']);
       allow delete: if false;
     }
+    // v1.2.9 monthly ENRO summaries: Admin-only append-only finalizations.
+    // Amendments create new documents; submitted versions cannot be edited or deleted.
+    function validMonthlyReport(reportId) {
+      let d=request.resource.data;
+      return d.keys().hasAll([
+        'id','month','revision','kind','status','createdAt','createdBy','createdByEmail',
+        'from','to','totalKg','bioKg','nonbioKg','trips','activeDays','daily','busiest','sourceIds','previous'
+      ])
+      && d.keys().hasOnly([
+        'id','month','revision','kind','status','createdAt','createdBy','createdByEmail',
+        'from','to','totalKg','bioKg','nonbioKg','trips','activeDays','daily','busiest','sourceIds','previous'
+      ])
+      && d.id == reportId && reportId.matches('^[0-9]{4}-(0[1-9]|1[0-2])-v[0-9]{3}
+  }
+}
+)
+      && d.month is string && d.month.matches('^[0-9]{4}-(0[1-9]|1[0-2])
+  }
+}
+)
+      && d.kind=='facility_received_monthly' && d.status=='finalized'
+      && d.revision is int && d.revision>=1 && d.revision<=999
+      && d.createdBy==request.auth.uid
+      && d.createdByEmail is string && d.createdByEmail.size()<=254
+      && d.createdAt is number && d.createdAt>0
+      && d.from is string && d.from==d.month+'-01'
+      && d.to is string && d.to.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}
+  }
+}
+)
+      && d.totalKg is number && d.bioKg is number && d.nonbioKg is number
+      && d.bioKg>=0 && d.nonbioKg>=0 && d.totalKg==d.bioKg+d.nonbioKg
+      && d.trips is int && d.trips>0 && d.trips<=5000
+      && d.activeDays is int && d.activeDays>0 && d.activeDays<=31
+      && d.daily is list && d.daily.size()==d.activeDays
+      && d.busiest is list && d.busiest.size()<=3
+      && d.sourceIds is list && d.sourceIds.size()==d.trips
+      && d.previous is map
+      && d.previous.keys().hasAll(['month','available','totalKg','bioKg','nonbioKg','trips'])
+      && d.previous.month is string && d.previous.available is bool;
+    }
+    match /monthly_reports/{reportId} {
+      allow read: if member();
+      allow create: if admin() && validMonthlyReport(reportId);
+      allow update, delete: if false;
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }
