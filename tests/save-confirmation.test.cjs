@@ -50,5 +50,7 @@ test('first sign-in message is accurate and mobile layout is supported',()=>{
   assert.ok(html.includes('First sign-in requires internet access and an approved account.'));
   assert.ok(css.includes('.entry-save-actions'));
   assert.ok(css.includes('@media(max-width:570px)'));
-  assert.equal(JSON.parse(fs.readFileSync('version.json','utf8')).version,'1.2.10');
+  const version=JSON.parse(fs.readFileSync('version.json','utf8')).version;
+  assert.match(version,/^\d+\.\d+\.\d+$/);
+  assert.ok(app.includes("const VERSION = '"+version+"'"));
 });
