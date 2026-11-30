@@ -88,3 +88,24 @@
   .chart-coverage{font-size:11px}
   .kpi-daily [data-average-days]{font-size:10px}
 }
+
+/* v1.2.8 — Needs Attention, audit-safe load review, local sync queue */
+.attention-panel{margin:18px 0 22px}
+.attention-panel .panel-head{align-items:flex-start}
+.attention-panel .panel-head p{margin:3px 0 0}
+.attention-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:17px}
+.attention-action{display:flex;flex-direction:column;gap:7px;min-width:0;text-align:left;align-items:flex-start;border:1px solid #d8e4eb;background:#f9fbfd;color:var(--text);border-radius:11px;padding:15px 14px;transition:border-color .15s,background .15s,box-shadow .15s}
+.attention-action:hover,.attention-action:focus-visible{border-color:#397ca7;background:#f2f8fc;box-shadow:0 2px 8px rgba(20,65,95,.08)}
+.attention-action:focus-visible{outline:3px solid #c2deef;outline-offset:2px}
+.attention-action .attention-label{font-size:12px;font-weight:800;line-height:1.35}
+.attention-device{font-weight:500;color:#637f8c}
+.attention-count{font-size:clamp(23px,2.5vw,31px);line-height:1.2;font-variant-numeric:tabular-nums}
+.attention-action-note{font-size:11px;color:#607989;line-height:1.4;overflow-wrap:anywhere}
+.attention-action.attention-has-flags{border-left:4px solid #c88734}
+.attention-footnote{font-size:12px;color:#5d7485;line-height:1.55;margin:15px 0 0}
+.attention-missing-row td{background:#fff7ed}
+.pill.attention-missing{background:#fff0d9;color:#86521c;white-space:normal}
+#syncReviewPanel .small{margin-bottom:13px}
+#syncReviewPanel code{word-break:break-all;white-space:normal}
+@media(max-width:1180px){.attention-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:570px){.attention-grid{gap:9px}.attention-action{padding:11px}.attention-action .attention-label{font-size:11px}.attention-count{font-size:24px}.attention-action-note{font-size:10px}}

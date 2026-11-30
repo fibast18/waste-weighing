@@ -36,7 +36,7 @@ jobs:
           node --check sw.js
 
       - name: Test dashboard date, average, and chart ranges
-        run: node --test tests/dashboard-date-ranges.test.cjs
+        run: node --test tests/*.test.cjs
 
       - name: Check required files, version, and domain
         shell: bash
