@@ -1,6 +1,6 @@
 'use strict';
-/* Landfill Waste Weighing v1.2.11 — role-based Firebase Auth, offline-first audited weighings. */
-const VERSION = '1.2.11';
+/* Landfill Waste Weighing v1.2.12 — role-based Firebase Auth, offline-first audited weighings. */
+const VERSION = '1.2.12';
 const DB_NAME = 'landfill-waste-weighing-v1';
 const STORES = ['entries', 'trucks', 'drivers', 'outbox', 'requests', 'monthlyReports'];
 const state = {entries:[],trucks:[],drivers:[],outbox:[],requests:[],monthlyReports:[],enroSelection:'draft',enroReportError:'',editId:null,tab:'overview',logPage:0,auditPage:0,duplicateReview:null,latestSavedEntry:null};
@@ -380,6 +380,80 @@ function filteredLog(reviewIds=null){
   const q=$('logSearch').value.trim().toLowerCase(),type=$('logType').value,truckId=$('logTruck').value;
   return currentEntries().filter(e=>(!reviewIds||reviewIds.has(e.id))&&(type==='all'||e.category===type)&&(truckId==='all'||e.truckId===truckId)&&(!q||[e.date,e.time,e.truckCode,e.driverName,e.notes].some(s=>String(s).toLowerCase().includes(q))));
 }
+/* MOBILE_LOGBOOK_HELPERS_START */
+function loadTicketRemarks(entry){
+  const pieces=[];
+  if(entry.ticketNo)pieces.push('Ticket: '+entry.ticketNo);
+  if(entry.notes)pieces.push(entry.notes);
+  return pieces.join(' • ')||'Not recorded';
+}
+function logbookCardHTML(entry,review,matches,opened=false){
+  const bio=entry.category==='bio';
+  const category=bio?'Bio':'Non-Bio';
+  const group=review?.kind==='duplicates'&&matches?.checks.duplicates.labels.has(entry.id)
+    ? '<span class="log-card-match">Match group '+fmt(matches.checks.duplicates.labels.get(entry.id))+'</span>'
+    : '';
+  const actions=[
+    canCorrect(entry)?'<button type="button" class="btn btn-secondary btn-small" data-edit="'+escapeHTML(entry.id)+'">Correct</button>':'',
+    canWrite()?'<button type="button" class="btn btn-secondary btn-small" data-void="'+escapeHTML(entry.id)+'">'+(isAdmin()?'Void':'Request void')+'</button>':''
+  ].filter(Boolean).join('');
+  return '<details class="log-load-card" data-load-id="'+escapeHTML(entry.id)+'"'+(opened?' open':'')+'>'+
+    '<summary class="log-load-summary">'+
+      '<span class="log-card-datetime"><span class="log-card-date">'+escapeHTML(entry.date)+'</span><strong>'+escapeHTML(entry.time)+'</strong></span>'+
+      '<span class="log-card-truck"><strong>'+escapeHTML(entry.truckCode||'Unknown truck')+'</strong><span class="pill '+(bio?'bio':'nonbio')+'">'+category+'</span>'+group+'</span>'+
+      '<span class="log-card-net"><strong>'+fmt(entry.netKg)+' kg</strong><span class="log-card-detail-cue">Details <span aria-hidden="true">⌄</span></span></span>'+
+    '</summary>'+
+    '<div class="log-load-details"><dl class="log-load-facts">'+
+      '<div><dt>Driver</dt><dd>'+escapeHTML(entry.driverName||'Not recorded')+'</dd></div>'+
+      '<div><dt>Tare</dt><dd>'+fmt(entry.tareKg)+' kg</dd></div>'+
+      '<div><dt>Gross</dt><dd>'+fmt(entry.grossKg)+' kg</dd></div>'+
+      '<div class="log-load-remarks"><dt>Ticket / remarks</dt><dd>'+escapeHTML(loadTicketRemarks(entry))+'</dd></div>'+
+      '</dl><div class="log-card-actions">'+(actions||'<span class="muted small">Read-only access</span>')+'</div></div>'+
+    '</details>';
+}
+function syncQueueCardHTML(item,record,opened=false){
+  const isEntry=item.store==='entries';
+  const label=isEntry?'Weighing event':item.store==='requests'?'Void request':item.store==='trucks'?'Truck setup':item.store==='drivers'?'Driver setup':'Unknown source';
+  const missing=!record;
+  const truck=isEntry?(record?.truckCode||'Unknown truck'):item.store==='requests'?(state.entries.find(e=>e.id===record?.entryId)?.truckCode||'Void request'):(record?.code||record?.name||'Unknown source');
+  const amount=isEntry&&record?.netKg!=null?fmt(record.netKg)+' kg':'Weight unknown';
+  const details=isEntry&&record?(record.date+' '+record.time+' • '+(record.driverName||'Unknown driver')):label;
+  const key=isEntry?'entry:'+item.recordId:item.store==='requests'?'request:'+item.recordId+':created':'';
+  return '<details class="log-load-card'+(missing?' log-load-missing':'')+'" data-queue-id="'+escapeHTML(item.id)+'"'+(opened?' open':'')+'>'+
+    '<summary class="log-load-summary">'+
+      '<span class="log-card-datetime"><strong>'+escapeHTML(auditDateTime(item.at))+'</strong></span>'+
+      '<span class="log-card-truck"><strong>'+escapeHTML(truck)+'</strong><span class="small muted">'+escapeHTML(label)+'</span></span>'+
+      '<span class="log-card-net"><strong>'+escapeHTML(amount)+'</strong><span class="log-card-detail-cue">Details ⌄</span></span>'+
+    '</summary><div class="log-load-details"><dl class="log-load-facts">'+
+      '<div><dt>Status</dt><dd>'+(missing?'Source missing — investigate':'Waiting to sync')+'</dd></div>'+
+      '<div><dt>Details</dt><dd>'+escapeHTML(details)+'</dd></div>'+
+      '<div class="log-load-remarks"><dt>Record ID</dt><dd>'+escapeHTML(item.recordId)+'</dd></div>'+
+      '</dl><div class="log-card-actions">'+(!missing&&key?'<button type="button" class="btn btn-secondary btn-small" data-pending-audit="'+escapeHTML(key)+'">View audit</button>':'<span class="muted small">No automatic deletion</span>')+'</div></div></details>';
+}
+function logbookPrintHTML(entries){
+  return entries.map(e=>'<tr>'+
+    '<td>'+escapeHTML(e.date)+' '+escapeHTML(e.time)+'</td>'+
+    '<td>'+escapeHTML(e.truckCode||'')+'</td>'+
+    '<td>'+escapeHTML(e.driverName||'')+'</td>'+
+    '<td>'+(e.category==='bio'?'Bio':'Non-Bio')+'</td>'+
+    '<td class="number">'+fmt(e.tareKg)+'</td>'+
+    '<td class="number">'+fmt(e.grossKg)+'</td>'+
+    '<td class="number"><strong>'+fmt(e.netKg)+'</strong></td>'+
+    '<td class="log-print-remarks">'+escapeHTML(loadTicketRemarks(e))+'</td></tr>').join('');
+}
+function printLogbook(){
+  if(state.duplicateReview?.kind==='sync')return toast('Select weighing records to print, not the local sync queue.',true);
+  const review=state.duplicateReview;
+  const matched=review?attentionMatchedIds(review.kind||'duplicates',currentEntries().filter(e=>inRange(e,review.from,review.to)),state.trucks):null;
+  const entries=filteredLog(matched?.ids||null);
+  $('logPrintRows').innerHTML=entries.length?logbookPrintHTML(entries):'<tr><td colspan="8">No matching weighings recorded. Missing records are not zero waste.</td></tr>';
+  $('logPrintBasis').textContent=fmt(entries.length)+' active weighing records • '+(review?'Flagged review: '+review.period:'Current Logbook filters')+' • Printed '+auditDateTime(Date.now());
+  document.body.classList.remove('print-ledger','print-enro');
+  document.body.classList.add('print-logbook');
+  window.print();
+}
+/* MOBILE_LOGBOOK_HELPERS_END */
+
 function renderLogbook(){
   const review=state.duplicateReview;
   const isSync=review?.kind==='sync';
@@ -401,6 +475,9 @@ function renderLogbook(){
       return `<tr class="${missing?'attention-missing-row':''}"><td>${escapeHTML(auditDateTime(item.at))}</td><td>${escapeHTML(label)}</td><td><strong>${escapeHTML(name)}</strong><div class="small muted">${escapeHTML(detail)}</div></td><td class="number">${escapeHTML(weight)}</td><td><code>${escapeHTML(item.recordId)}</code></td><td>${missing?'<span class="pill attention-missing">Missing source — investigate</span>':key?`<button type="button" class="action-link" data-pending-audit="${escapeHTML(key)}">View audit</button>`:'Awaiting sync'}</td></tr>`;
     });
     $('syncReviewRows').innerHTML=rows.length?rows.join(''):'<tr><td class="empty-row" colspan="6">No queued operations on this device.</td></tr>';
+    const syncCards=$('syncMobileCards');
+    const expanded=new Set([...syncCards.querySelectorAll('details[open][data-queue-id]')].map(x=>x.dataset.queueId));
+    syncCards.innerHTML=pending.length?pending.map(item=>syncQueueCardHTML(item,state[item.store]?.find(r=>r.id===item.recordId),expanded.has(item.id))).join(''):'<p class="log-mobile-empty">No records waiting to synchronize on this device.</p>';
     $('syncReviewSummary').textContent=`${fmt(pending.length)} queued operation(s) on this device across all weighing dates. A missing local source is unknown—not a zero-weight load. Do not clear browser data until all pending records are investigated and synchronized.`;
     $('logDuplicateSummary').textContent='Each queued source is listed below. Nothing is deleted by this review. If a local record is missing, synchronization stops and the queue item remains for investigation.';
     return;
@@ -420,12 +497,15 @@ function renderLogbook(){
     ? `${fmt(entries.length)} flagged records displayed • ${fmt(state.entries.length)} total audit events`
     : `${fmt(entries.length)} active weighing entries • ${fmt(state.entries.length)} total audit events`;
   $('logRows').innerHTML=page.length?page.map(e=>`<tr class="${review?'duplicate-row':''}"><td>${escapeHTML(e.date)} ${escapeHTML(e.time)}</td><td><strong>${escapeHTML(e.truckCode)}</strong>${review?.kind==='duplicates'&&matches.checks.duplicates.labels.has(e.id)?`<span class="duplicate-group">Match group ${matches.checks.duplicates.labels.get(e.id)}</span>`:''}</td><td>${escapeHTML(e.driverName)}</td><td><span class="pill ${e.category}">${e.category==='bio'?'Bio':'Non-Bio'}</span></td><td class="number">${fmt(e.tareKg)}</td><td class="number">${fmt(e.grossKg)}</td><td class="number"><strong>${fmt(e.netKg)}</strong></td><td><div class="row-actions">${canCorrect(e)?`<button class="action-link" data-edit="${escapeHTML(e.id)}">Correct</button>`:''}${canWrite()?`<button class="action-link warn" data-void="${escapeHTML(e.id)}">${isAdmin()?'Void':'Request void'}</button>`:'Read only'}</div></td></tr>`).join(''):'<tr><td colspan="8" class="empty-row">No flagged loads currently match. Missing weighings are not treated as zero waste.</td></tr>';
+  const cards=$('logMobileCards');
+  const expanded=new Set([...cards.querySelectorAll('details[open][data-load-id]')].map(x=>x.dataset.loadId));
+  cards.innerHTML=page.length?page.map(e=>logbookCardHTML(e,review,matches,expanded.has(e.id))).join(''):'<p class="log-mobile-empty">No matching loads recorded. Missing weighings are not confirmed zero waste.</p>';
   $('logPageLabel').textContent=`Page ${state.logPage+1} of ${Math.max(1,Math.ceil(entries.length/per))}`;
   $('logPrev').disabled=state.logPage===0;
   $('logNext').disabled=(state.logPage+1)*per>=entries.length;
 }
 
-// v1.2.11 Audit Trail: derived from the existing append-only weighing events and retained void requests.
+// v1.2.12 Audit Trail: derived from the existing append-only weighing events and retained void requests.
 // Never synthesize a historical fleet/user modification that was not recorded by the prior app.
 const AUDIT_PER_PAGE = 25;
 const AUDIT_TYPES = {created:'New weighing',corrected:'Correction',voided:'Voided',requested:'Void requested',approved:'Void approved',rejected:'Void rejected'};
@@ -932,13 +1012,13 @@ async function decideRequest(id,approve){
 }
 
 async function checkUpdates(){if(!navigator.onLine)return toast('Internet is required to check for updates.',true);try{const resp=await fetch('./version.json?check='+Date.now(),{cache:'no-store'});if(!resp.ok)throw Error('Version file is not available');const data=await resp.json();if(data.version&&data.version!==VERSION){if(confirm(`Published version ${data.version} differs from installed ${VERSION}. Reload to get the latest app? Ensure local data is backed up first.`)){const reg=await navigator.serviceWorker?.getRegistration();if(reg){await reg.update();reg.waiting?.postMessage('SKIP_WAITING');}const url=new URL(location.href);url.searchParams.set('app-update',data.version);location.replace(url.href);}}else toast('You are using the latest published version ('+VERSION+').');}catch(e){toast('Unable to check updates: '+safeError(e),true);}}
-function bindUI(){$('attentionActions').addEventListener('click',ev=>{const b=ev.target.closest('[data-attention]');if(b)reviewAttention(b.dataset.attention);});$('syncReviewRows').addEventListener('click',ev=>{const b=ev.target.closest('[data-pending-audit]');if(!b)return;showTab('audit');showAuditDetails(b.dataset.pendingAudit);});document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.go==='entry')resetEntry();showTab(b.dataset.go);}));$('quickAdd').addEventListener('click',()=>{resetEntry();showTab('entry');});for(const id of ['period','dashFrom','dashTo'])$(id).addEventListener('change',renderOverview);for(const id of ['logSearch','logType','logTruck'])$(id).addEventListener(id==='logSearch'?'input':'change',()=>{state.logPage=0;renderLogbook();});$('logPrev').onclick=()=>{state.logPage--;renderLogbook();};$('logNext').onclick=()=>{state.logPage++;renderLogbook();};for(const id of ['auditType','auditFrom','auditTo','auditSearch'])$(id).addEventListener(id==='auditSearch'?'input':'change',()=>{state.auditPage=0;renderAudit();});$('auditClear').onclick=()=>{$('auditType').value='all';$('auditFrom').value='';$('auditTo').value='';$('auditSearch').value='';state.auditPage=0;renderAudit();};$('auditExport').onclick=exportAudit;$('auditPrev').onclick=()=>{state.auditPage--;renderAudit();};$('auditNext').onclick=()=>{state.auditPage++;renderAudit();};$('auditRows').addEventListener('click',ev=>{const b=ev.target.closest('[data-audit-detail]');if(b)showAuditDetails(b.dataset.auditDetail);});$('auditClose').onclick=()=>{$('auditDialog').close?.();$('auditDialog').removeAttribute('open');};$('entryTruck').onchange=()=>{const t=state.trucks.find(x=>x.id===$('entryTruck').value);if(t&&!state.editId)$('entryTare').value=t.tareKg;updateStandardTareHint();entryNet();};document.querySelectorAll('[data-entry-category]').forEach(button=>button.addEventListener('click',()=>setEntryCategory(button.dataset.entryCategory)));for(const id of ['entryTare','entryGross'])$(id).addEventListener('input',entryNet);$('entryForm').addEventListener('submit',ev=>void submitEntry(ev));$('resetEntry').addEventListener('click',resetEntry);$('recordAnotherLoad').onclick=()=>{resetEntry();$('entryTruck').focus();};$('viewSavedLogbook').onclick=()=>{state.duplicateReview=null;state.logPage=0;showTab('logbook');};$('addFromEntry').onclick=()=>isAdmin()?showTab('fleet'):toast('Ask the Admin to register trucks or drivers.',true);$('analysisQuality').addEventListener('click',ev=>{if(ev.target.closest('[data-review-duplicates]'))reviewDuplicates();});$('clearDuplicateReview').addEventListener('click',clearDuplicateReview);$('logRows').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b?.dataset.edit)editEntry(b.dataset.edit);if(b?.dataset.void)void voidEntry(b.dataset.void);});for(const id of ['reportFrom','reportTo','reportTruck','reportType'])$(id).addEventListener('change',renderReport);$('enroMonth').onchange=()=>{state.enroSelection='draft';$('enroReviewed').checked=false;renderEnro();};
+function bindUI(){$('attentionActions').addEventListener('click',ev=>{const b=ev.target.closest('[data-attention]');if(b)reviewAttention(b.dataset.attention);});const openPendingAudit=ev=>{const b=ev.target.closest('[data-pending-audit]');if(!b)return;showTab('audit');showAuditDetails(b.dataset.pendingAudit);};$('syncReviewRows').addEventListener('click',openPendingAudit);$('syncMobileCards').addEventListener('click',openPendingAudit);document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>{if(b.dataset.go==='entry')resetEntry();showTab(b.dataset.go);}));$('quickAdd').addEventListener('click',()=>{resetEntry();showTab('entry');});for(const id of ['period','dashFrom','dashTo'])$(id).addEventListener('change',renderOverview);for(const id of ['logSearch','logType','logTruck'])$(id).addEventListener(id==='logSearch'?'input':'change',()=>{state.logPage=0;renderLogbook();});$('logPrev').onclick=()=>{state.logPage--;renderLogbook();};$('logNext').onclick=()=>{state.logPage++;renderLogbook();};for(const id of ['auditType','auditFrom','auditTo','auditSearch'])$(id).addEventListener(id==='auditSearch'?'input':'change',()=>{state.auditPage=0;renderAudit();});$('auditClear').onclick=()=>{$('auditType').value='all';$('auditFrom').value='';$('auditTo').value='';$('auditSearch').value='';state.auditPage=0;renderAudit();};$('auditExport').onclick=exportAudit;$('auditPrev').onclick=()=>{state.auditPage--;renderAudit();};$('auditNext').onclick=()=>{state.auditPage++;renderAudit();};$('auditRows').addEventListener('click',ev=>{const b=ev.target.closest('[data-audit-detail]');if(b)showAuditDetails(b.dataset.auditDetail);});$('auditClose').onclick=()=>{$('auditDialog').close?.();$('auditDialog').removeAttribute('open');};$('entryTruck').onchange=()=>{const t=state.trucks.find(x=>x.id===$('entryTruck').value);if(t&&!state.editId)$('entryTare').value=t.tareKg;updateStandardTareHint();entryNet();};document.querySelectorAll('[data-entry-category]').forEach(button=>button.addEventListener('click',()=>setEntryCategory(button.dataset.entryCategory)));for(const id of ['entryTare','entryGross'])$(id).addEventListener('input',entryNet);$('entryForm').addEventListener('submit',ev=>void submitEntry(ev));$('resetEntry').addEventListener('click',resetEntry);$('recordAnotherLoad').onclick=()=>{resetEntry();$('entryTruck').focus();};$('viewSavedLogbook').onclick=()=>{state.duplicateReview=null;state.logPage=0;showTab('logbook');};$('addFromEntry').onclick=()=>isAdmin()?showTab('fleet'):toast('Ask the Admin to register trucks or drivers.',true);$('analysisQuality').addEventListener('click',ev=>{if(ev.target.closest('[data-review-duplicates]'))reviewDuplicates();});$('clearDuplicateReview').addEventListener('click',clearDuplicateReview);const handleLoadAction=ev=>{const b=ev.target.closest('button');if(b?.dataset.edit)editEntry(b.dataset.edit);if(b?.dataset.void)void voidEntry(b.dataset.void);};$('logRows').addEventListener('click',handleLoadAction);$('logMobileCards').addEventListener('click',handleLoadAction);$('printLogbook').onclick=printLogbook;for(const id of ['reportFrom','reportTo','reportTruck','reportType'])$(id).addEventListener('change',renderReport);$('enroMonth').onchange=()=>{state.enroSelection='draft';$('enroReviewed').checked=false;renderEnro();};
 $('enroArchiveSelect').onchange=ev=>{state.enroSelection=ev.target.value;renderEnro();};
 $('enroPreview').onclick=()=>{state.enroSelection='draft';renderEnro();};
 $('enroFinalize').onclick=()=>void finalizeEnro();
 $('enroPrint').onclick=printEnro;
 $('enroDownload').onclick=downloadFinalEnro;
-window.addEventListener('afterprint',()=>{document.body.classList.remove('print-enro','print-ledger');});
+window.addEventListener('afterprint',()=>{document.body.classList.remove('print-enro','print-ledger','print-logbook');});
 $('buildReport').onclick=renderReport;$('printReport').onclick=startLedgerPrint;$('exportReport').onclick=()=>exportCSV(reportData(),`landfill-report-${$('reportFrom').value||'all'}-${$('reportTo').value||'all'}.csv`);$('aiPeriod').onchange=renderAnalytics;$('refreshAI').onclick=renderAnalytics;$('truckForm').addEventListener('submit',ev=>void addTruck(ev));$('driverForm').addEventListener('submit',ev=>void addDriver(ev));$('truckRows').onclick=ev=>{const b=ev.target.closest('button');if(b?.dataset.truckEdit)void fleetAction('truck',b.dataset.truckEdit,'edit');if(b?.dataset.truckToggle)void fleetAction('truck',b.dataset.truckToggle,'toggle');};$('driverRows').onclick=ev=>{const b=ev.target.closest('button');if(b?.dataset.driverEdit)void fleetAction('driver',b.dataset.driverEdit,'edit');if(b?.dataset.driverToggle)void fleetAction('driver',b.dataset.driverToggle,'toggle');};$('exportBackup').onclick=()=>void exportBackup();$('importBackup').addEventListener('change',ev=>void importBackup(ev));$('exportAllCSV').onclick=()=>exportCSV(currentEntries().sort((a,b)=>a.date.localeCompare(b.date)||a.time.localeCompare(b.time)),`landfill-all-records-${phNow().date}.csv`);$('checkUpdates').onclick=()=>void checkUpdates();$('syncNow').onclick=()=>{if(!cloud.user||!cloud.role)return toast('Sign in first.',true);if(!cloud.ready)void connectFirebase();else void flushOutbox();};window.addEventListener('online',()=>{updateStatuses();if(cloud.auth&&cloud.user)void authorizeUser(cloud.user);else if(!cloud.auth)void connectFirebase();});window.addEventListener('offline',updateStatuses);$('loginForm').addEventListener('submit',ev=>void submitLogin(ev));$('signOutTop').onclick=()=>void signOut();$('signOutSettings').onclick=()=>void signOut();$('signOutGate').onclick=()=>void signOut();$('memberForm').addEventListener('submit',ev=>void addMember(ev));$('generateMemberPassword').onclick=generateTemporaryPassword;$('showMemberPassword').onchange=ev=>{$('memberPassword').type=ev.target.checked?'text':'password';};$('editMemberForm').addEventListener('submit',ev=>void saveMemberEdit(ev));$('cancelMemberEdit').onclick=()=>{$('editUserDialog').close?.();$('editUserDialog').hidden=true;};$('userRows').addEventListener('click',ev=>{const e=ev.target.closest('[data-user-edit]'),r=ev.target.closest('[data-user-reset]');if(e)editMember(e.dataset.userEdit);if(r)void sendMemberReset(r.dataset.userReset);});$('requestRows').addEventListener('click',ev=>{const a=ev.target.closest('[data-request-approve]'),r=ev.target.closest('[data-request-reject]');if(a)void decideRequest(a.dataset.requestApprove,true);if(r)void decideRequest(r.dataset.requestReject,false);});}
 async function initialize(){try{document.querySelectorAll('[data-app-version]').forEach(el=>el.textContent=VERSION);database=await openDatabase();const now=phNow();for(const id of ['entryDate','reportTo','dashTo'])$(id).value=now.date;for(const id of ['reportFrom','dashFrom'])$(id).value=now.date.slice(0,7)+'-01';$('entryTime').value=now.time;$('enroMonth').value=priorMonth(now.date.slice(0,7));bindUI();await reload();showGate('Checking Firebase authentication…');if('serviceWorker' in navigator&&location.protocol.startsWith('http')){navigator.serviceWorker.register('./sw.js').catch(e=>console.warn('Offline worker registration failed:',e));}void connectFirebase();}catch(e){$('authMessage').textContent='App startup failed before login: '+safeError(e);document.querySelector('.content').innerHTML=`<div class="panel"><h2>App startup issue</h2><p>The app could not finish starting. Your saved weighing records have not been intentionally changed or cleared. Reopen while online after installing the fixed release.</p><p class="danger-text">${escapeHTML(safeError(e))}</p></div>`;}}
 initialize();
