@@ -184,3 +184,38 @@
 .entry-save-actions{margin-top:19px;display:flex;flex-wrap:wrap;gap:11px}
 .entry-save-actions .btn{min-height:43px}
 @media(max-width:570px){.entry-save-receipt{padding:18px}.entry-save-heading h3{font-size:18px}.entry-save-actions{flex-direction:column}.entry-save-actions .btn{width:100%}.entry-save-sync-status{font-size:13px}}
+
+/* v1.2.11: one-thumb, one-CTA weighing form */
+.entry-classification{margin-top:18px}
+.entry-field-title{font-size:13px;font-weight:800;color:#455b6d;margin:0 0 9px}
+.entry-field-title em{color:#c34b4b;font-style:normal}
+.entry-type-buttons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.entry-type-button{min-height:60px;background:#f3f8fa;color:#244b61;border:2px solid #c9dbe5;border-radius:12px;font-size:17px;font-weight:800;cursor:pointer;touch-action:manipulation}
+.entry-type-button:hover{background:#e8f2f6}
+.entry-type-button.selected,.entry-type-button[aria-pressed="true"]{background:#dcf5eb;border-color:#198b71;color:#075a45;box-shadow:inset 0 0 0 1px #198b71}
+.entry-type-button:focus-visible{outline:3px solid #247caa;outline-offset:3px}
+.entry-category-error{min-height:1em;margin:5px 0 0}
+.entry-primary-fields select,.entry-date-fields input{min-height:48px}
+.entry-fleet-helper{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:11px}
+.entry-date-fields{margin-top:16px}
+.entry-field-hint{display:block;color:#657d8d;font-size:11px;font-weight:400;line-height:1.4;margin-top:6px}
+.entry-save-dock{position:sticky;bottom:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;background:#eff8f5;border:1px solid #bbd9cd;border-radius:12px;padding:13px 15px;margin-top:22px;box-shadow:0 -4px 20px rgba(17,69,60,.09)}
+.entry-net-display{display:flex;flex-direction:column;min-width:0;gap:2px;color:#165a4c}
+.entry-net-display span{font-size:12px;font-weight:700}
+.entry-net-display strong{font-size:clamp(18px,2vw,26px);line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.entry-save-button{min-height:50px;min-width:138px;font-size:15px;font-weight:800;touch-action:manipulation}
+.entry-clear-row{text-align:right;margin-top:13px}
+@media(max-width:700px){
+ .topbar{position:sticky;top:0;z-index:21;flex-wrap:wrap;padding:9px 13px;gap:4px}
+ .topbar .top-actions{width:100%;justify-content:space-between;gap:6px}
+ .top-actions #quickAdd{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:9px 15px;font-size:13px}
+ #quickAdd[hidden]{display:none!important}
+ .entry-guide{display:none}
+ .entry-type-button{min-height:64px;font-size:17px}
+ #page-entry.active #entryInputArea:not([hidden]) .entry-save-dock{position:fixed;bottom:0;left:0;right:0;z-index:35;border-radius:14px 14px 0 0;margin:0;padding:9px 14px calc(9px + env(safe-area-inset-bottom));box-shadow:0 -4px 20px rgba(17,69,60,.18);gap:12px}
+ #page-entry .entry-net-display strong{font-size:20px}
+ #page-entry .entry-save-button{flex:0 0 auto;min-width:132px;min-height:52px}
+ #page-entry .entry-auth-note{padding-bottom:118px}
+ #page-entry .form-panel{padding-bottom:22px}
+}
+@media(max-width:360px){#page-entry .entry-save-button{min-width:110px;font-size:13px}.topbar .top-actions{gap:4px}.top-actions #quickAdd{font-size:12px;padding:8px 11px}}
