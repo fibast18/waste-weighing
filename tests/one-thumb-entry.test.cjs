@@ -10,9 +10,11 @@ const helperStart=app.indexOf('/* QUICK_ENTRY_HELPERS_START */');
 const helperEnd=app.indexOf('/* QUICK_ENTRY_HELPERS_END */',helperStart);
 assert.ok(helperStart>=0&&helperEnd>helperStart,'Quick entry helpers included');
 const helper=app.slice(helperStart,helperEnd+'/* QUICK_ENTRY_HELPERS_END */'.length);
-test('one prominent navigation CTA (New Load) across desktop and phone',()=>{
+test('single prominent Entry action per layout: desktop New Load, mobile Entry tab',()=>{
   assert.equal((html.match(/id="quickAdd"/g)||[]).length,1);
-  assert.equal((html.match(/data-tab="entry"/g)||[]).length,0);
+  assert.equal((html.match(/data-tab="entry"/g)||[]).length,1);
+  assert.ok(html.includes('id="mobileEntryTab" data-tab="entry"'));
+  assert.ok(css.includes('#quickAdd{display:none!important}'));
   assert.ok(css.includes('.top-actions #quickAdd{display:inline-flex'));
   assert.ok(css.includes('#quickAdd[hidden]{display:none!important}'));
   assert.ok(app.includes("'quickAdd').hidden=!canWrite()||tab==='entry'"));
